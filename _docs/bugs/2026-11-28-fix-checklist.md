@@ -74,8 +74,21 @@
 ## Final
 - [x] `go vet ./...` clean
 - [x] `go test ./...` (minus `src/tests/compat`) passes
-- [x] `go test -race` on every package touched in phases 1 to 6 passes (a full `-race ./src/...` was not run)
-- [ ] `src/tests/compat` (Node) passes, or the failure is recorded as environment-only
+- [x] `go test ./adapters/...` passes
+- [x] `go test -race -count=1` over all of `./src/...` (minus `src/tests/compat`) passes (run after phase 6)
+- [x] `src/tests/compat`: all Go client suites pass (anonymous, generic-oauth, magic-link, multi-session, one-time-token, passkey, phone-number). The 5 `TestOfficialBetterAuthClient*` tests fail **only** because the Node `better-auth` npm package is not installed here (`ERR_MODULE_NOT_FOUND`). This is environment-only. Run `npm install` in `src/tests/compat/client` and re-run them before merging.
+
+## Commits (branch `fix/security-audit-phases`)
+| Phase | Commit |
+| :--- | :--- |
+| Docs (reports, plan, checklist) | `b827fd2` |
+| 0 Preparation | `533d9f9` |
+| 1 Critical | `eacba57` |
+| 2 Revocation and session integrity | `bc2a1f1` |
+| 3 Org authorization | `f78ed8c` |
+| 4 OTP, 2FA and brute force | `885c1c4` |
+| 5 Admin, OAuth and adapters | `632d6da` |
+| 6 Hardening | `add0996` |
 
 ## Known limitations (left open on purpose)
 - Phase 2: admin `revoke-user-session` **by session id** (a goauth-only form; better-auth takes `sessionToken`) cannot find the session with secondary-storage-only sessions, because there is no DB row to map the id to a token. The request reports success but the session survives. Revoking by `sessionToken` works in every layout. Skipped cell: `TestRevocationMatrix` "admin revoke by id / secondary-only".
