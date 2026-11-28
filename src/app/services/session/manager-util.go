@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"net/http"
 	"time"
 
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
@@ -37,9 +36,9 @@ func asBytes(v any) ([]byte, bool) {
 	return nil, false
 }
 
+// isNotFound delegates to autherr.IsNotFound, the shared status-based check.
 func isNotFound(err error) bool {
-	ae := autherr.AsAuthError(err)
-	return ae != nil && ae.StatusCode == http.StatusNotFound
+	return autherr.IsNotFound(err)
 }
 
 func optional(s string) *string {

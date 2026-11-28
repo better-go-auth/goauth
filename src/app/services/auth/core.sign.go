@@ -2,13 +2,13 @@ package auth
 
 import (
 	"context"
-	"net/mail"
 	"strings"
 	"time"
 
 	svcint "github.com/better-go-auth/goauth/src/app/services/interfaces"
 	sessionsvc "github.com/better-go-auth/goauth/src/app/services/session"
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
+	"github.com/better-go-auth/goauth/src/common/util"
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/models"
 	"github.com/better-go-auth/goauth/src/models/dtos"
@@ -17,9 +17,9 @@ import (
 )
 
 // validEmail accepts only a bare address ("a@b.co"), rejecting display-name forms like "Bob <a@b.co>".
+// It delegates to util.ValidEmail, the shared implementation.
 func validEmail(email string) bool {
-	a, err := mail.ParseAddress(email)
-	return err == nil && a.Address == email
+	return util.ValidEmail(email)
 }
 
 // SignUpEmail mirrors better-auth's POST /sign-up/email.

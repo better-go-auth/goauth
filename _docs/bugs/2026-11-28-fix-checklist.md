@@ -7,8 +7,8 @@
 > **Tests** names the test functions added for the item.
 
 ## Phase 0: Preparation
-- [ ] 0.1 Shared security test helpers (secondary storage plus preserve, 2FA user, org with roles, fake OAuth provider). Tests:
-- [ ] 0.2 One `isNotFound` / `validEmail` / random-string implementation; remove the email-OTP substring `isNotFound` (C5). Tests:
+- [x] 0.1 Shared security test helpers (secondary storage plus preserve, 2FA user, org with roles, fake OAuth provider). Tests: `TestSecurityEnv_StorageModes` (db-only, secondary-only, db+secondary, db+secondary+preserve), `TestSecurityEnv_TwoFactorUser`, `TestSecurityEnv_OrgWithRoles`, `TestSecurityEnv_FakeOAuth` (src/tests/helpers/security_test.go)
+- [x] 0.2 One `isNotFound` / `validEmail` / random-string implementation; remove the email-OTP substring `isNotFound` (C5). Tests: `TestIsNotFound` (src/common/autherr/not_found_test.go), `TestIsNotFound_NoSubstringMatch` (src/plugins/email-otp/services/not_found_test.go), `TestValidEmail` (src/common/util/email_test.go), `TestRandomStringFrom`, `TestRandomStringFrom_BadAlphabetPanics` (src/providers/idgen/idgen_test.go)
 
 ## Phase 1: Critical
 - [ ] 1.1 (N1) OAuth state `additionalData` cannot set `link`, `errorURL`, `newUserURL` or other state keys; redirect URLs are re-checked at callback. Tests:

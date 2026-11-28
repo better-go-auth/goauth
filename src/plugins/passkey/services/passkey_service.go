@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
@@ -21,6 +20,7 @@ import (
 	pkmodels "github.com/better-go-auth/goauth/src/plugins/passkey/models"
 	"github.com/better-go-auth/goauth/src/plugins/passkey/repository"
 	"github.com/better-go-auth/goauth/src/plugins/pluginkit"
+	"github.com/better-go-auth/goauth/src/providers/idgen"
 )
 
 // challengeTimeout is @simplewebauthn's default ceremony timeout (ms).
@@ -564,17 +564,9 @@ const (
 )
 
 // randomString is better-auth's generateRandomString over alphabet.
+// It delegates to idgen.RandomStringFrom, the shared implementation.
 func randomString(n int, alphabet string) string {
-	out := make([]byte, n)
-	max := big.NewInt(int64(len(alphabet)))
-	for i := range out {
-		v, err := rand.Int(rand.Reader, max)
-		if err != nil {
-			panic(err)
-		}
-		out[i] = alphabet[v.Int64()]
-	}
-	return string(out)
+	return idgen.RandomStringFrom(n, alphabet)
 }
 
 func firstNonEmpty(vals ...string) string {

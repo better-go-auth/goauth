@@ -58,3 +58,12 @@ func AsAuthError(err error) *AuthError {
 	}
 	return nil
 }
+
+// IsNotFound reports whether err (or any error it wraps) is a repository "not found": an *AuthError with
+// status 404. Both repository implementations return that, so this is the one not-found check every
+// package uses. It never looks at the message text, so an unrelated error that merely says "not found"
+// (for example a driver error) is not treated as a missing record.
+func IsNotFound(err error) bool {
+	ae := AsAuthError(err)
+	return ae != nil && ae.StatusCode == http.StatusNotFound
+}

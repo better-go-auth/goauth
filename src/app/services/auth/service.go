@@ -108,8 +108,7 @@ func request(ctx context.Context) *http.Request {
 
 // isNotFound reports whether err is a repository "not found" (both repository implementations return a 404 AuthError).
 func isNotFound(err error) bool {
-	ae := autherr.AsAuthError(err)
-	return ae != nil && ae.StatusCode == http.StatusNotFound
+	return autherr.IsNotFound(err)
 }
 
 // acceptNotFound turns a repository "not found" into (nil, nil), so callers can write

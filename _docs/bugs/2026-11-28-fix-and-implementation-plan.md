@@ -15,12 +15,12 @@
 ---
 
 ## Phase 0: Preparation (half a day)
-- [ ] **0.1** Add shared test helpers to `src/tests/helpers` so security tests are cheap to write:
+- [x] **0.1** Add shared test helpers to `src/tests/helpers` so security tests are cheap to write:
   - set up auth with secondary storage plus `PreserveSessionInDatabase`;
   - set up auth with a two-factor user;
   - set up an org with owner, admin and member;
   - provide a fake OAuth provider (reuse `social/socialtest/fake_provider.go`).
-- [ ] **0.2** Consolidate the duplicated helpers, because several fixes below depend on correct not-found handling:
+- [x] **0.2** Consolidate the duplicated helpers, because several fixes below depend on correct not-found handling:
   - **`isNotFound`:** keep the `autherr` status-based version only and delete the substring copy in `email-otp/services/email_otp_service.go:153` (C5).
   - **`validEmail`:** keep one copy in `pluginkit`.
   - **Random strings:** make `randomString` in two-factor, social, passkey and one-time-token call `idgen`.

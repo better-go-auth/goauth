@@ -4,10 +4,8 @@ package services
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"math/big"
 	"net/http"
 	"strings"
 	"time"
@@ -17,6 +15,7 @@ import (
 	"github.com/better-go-auth/goauth/src/models/dtos"
 	"github.com/better-go-auth/goauth/src/plugins/one-time-token/config"
 	"github.com/better-go-auth/goauth/src/plugins/pluginkit"
+	"github.com/better-go-auth/goauth/src/providers/idgen"
 )
 
 // IdentifierPrefix prefixes the verification identifier of every stored token ("one-time-token:<token>").
@@ -56,17 +55,10 @@ func (s *OneTimeTokenService) Config() config.OneTimeTokenConfig { return s.cfg 
 func (s *OneTimeTokenService) Kit() *pluginkit.Kit { return s.kit }
 
 // GenerateRandomToken returns better-auth's generateRandomString(32) (a-z, 0-9, A-Z, "-", "_").
+// It delegates to idgen.RandomStringFrom, the shared implementation; the error is kept for API
+// compatibility and is always nil (crypto/rand cannot fail on supported Go versions).
 func GenerateRandomToken() (string, error) {
-	var sb strings.Builder
-	max := big.NewInt(int64(len(tokenAlphabet)))
-	for i := 0; i < defaultTokenLength; i++ {
-		n, err := rand.Int(rand.Reader, max)
-		if err != nil {
-			return "", err
-		}
-		sb.WriteByte(tokenAlphabet[n.Int64()])
-	}
-	return sb.String(), nil
+	return idgen.RandomStringFrom(defaultTokenLength, tokenAlphabet), nil
 }
 
 // DefaultKeyHasher is better-auth's defaultKeyHasher: base64url(SHA-256(token)) without padding.

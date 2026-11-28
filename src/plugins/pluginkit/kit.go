@@ -455,9 +455,9 @@ func WithQuery(raw string, params map[string]string) string {
 // ─── Error helpers ───────────────────────────────────────────────────────────
 
 // IsNotFound reports whether err is a repository "not found".
+// It delegates to autherr.IsNotFound, the shared status-based check.
 func IsNotFound(err error) bool {
-	ae := autherr.AsAuthError(err)
-	return ae != nil && ae.StatusCode == http.StatusNotFound
+	return autherr.IsNotFound(err)
 }
 
 // AcceptNotFound turns a repository "not found" into (nil, nil).

@@ -5,7 +5,6 @@ package services
 import (
 	"context"
 	"fmt"
-	"net/mail"
 	"strings"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
 	errors "github.com/better-go-auth/goauth/src/common/autherr"
 	"github.com/better-go-auth/goauth/src/common/dtos"
+	"github.com/better-go-auth/goauth/src/common/util"
 	"github.com/better-go-auth/goauth/src/models"
 	model_dtos "github.com/better-go-auth/goauth/src/models/dtos"
 	modeldtos "github.com/better-go-auth/goauth/src/models/dtos"
@@ -24,9 +24,9 @@ import (
 
 // validEmail accepts only a bare address ("a@b.co"), rejecting display-name forms like "Bob <a@b.co>"
 // (same rule as core sign-up).
+// It delegates to util.ValidEmail, the shared implementation.
 func validEmail(email string) bool {
-	a, err := mail.ParseAddress(email)
-	return err == nil && a.Address == email
+	return util.ValidEmail(email)
 }
 
 // validateRegisterInput checks a /signup body like core sign-up does: a bare email address and a password

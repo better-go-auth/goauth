@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/mail"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +22,7 @@ import (
 	sessionsvc "github.com/better-go-auth/goauth/src/app/services/session"
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
 	"github.com/better-go-auth/goauth/src/common/interfaces"
+	"github.com/better-go-auth/goauth/src/common/util"
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/models"
 	modeldtos "github.com/better-go-auth/goauth/src/models/dtos"
@@ -145,20 +145,15 @@ func (s *EmailOTPService) generateNumericCode(length int) (string, error) {
 	return string(bytes), nil
 }
 
+// validEmail delegates to util.ValidEmail, the shared bare-address check.
 func validEmail(email string) bool {
-	a, err := mail.ParseAddress(email)
-	return err == nil && a.Address == email
+	return util.ValidEmail(email)
 }
 
+// isNotFound delegates to autherr.IsNotFound, the shared status-based check. It used to also match the
+// substring "not found" in any error message, which turned unrelated errors into "missing record" (C5).
 func isNotFound(err error) bool {
-	if err == nil {
-		return false
-	}
-	if strings.Contains(err.Error(), "not found") {
-		return true
-	}
-	ae := autherr.AsAuthError(err)
-	return ae != nil && ae.StatusCode == http.StatusNotFound
+	return autherr.IsNotFound(err)
 }
 
 func acceptNotFound[T any](v *T, err error) (*T, error) {

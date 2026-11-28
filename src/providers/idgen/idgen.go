@@ -92,16 +92,35 @@ func ULID() string {
 
 // RandomString returns n characters from [a-zA-Z0-9] using rejection sampling (no modulo bias).
 func RandomString(n int) string {
+	return RandomStringFrom(n, idAlphabet)
+}
+
+// RandomStringFrom returns n characters drawn uniformly from alphabet, like @better-auth/utils/random's
+// generateRandomString. It is the one random-string implementation shared by core and the plugins
+// (two-factor, social, passkey, one-time-token); each caller passes its own alphabet and length, so the
+// tokens stay wire-compatible with better-auth. alphabet must hold 1..256 bytes.
+func RandomStringFrom(n int, alphabet string) string {
+	// Step 1: validate the alphabet (a programmer error, so panic like crypto/rand failure does)
+	size := len(alphabet)
+	if size == 0 || size > 256 {
+		panic("idgen: alphabet must hold 1..256 characters")
+	}
+	if n <= 0 {
+		return ""
+	}
+	// Step 2: only accept bytes below the largest multiple of the alphabet size (no modulo bias)
+	// (for the 62-char idAlphabet: 248 = 4*62, the largest multiple of 62 below 256)
+	maxValid := (256 / size) * size
 	out := make([]byte, 0, n)
 	buf := make([]byte, n*2)
+	// Step 3: draw random bytes until the string is long enough
 	for len(out) < n {
 		if _, err := rand.Read(buf); err != nil {
 			panic("idgen: crypto/rand failed: " + err.Error())
 		}
 		for _, b := range buf {
-			// 248 = 4*62, the largest multiple of 62 below 256
-			if b < 248 {
-				out = append(out, idAlphabet[b%62])
+			if int(b) < maxValid {
+				out = append(out, alphabet[int(b)%size])
 				if len(out) == n {
 					break
 				}

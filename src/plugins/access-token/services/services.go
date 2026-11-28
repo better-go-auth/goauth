@@ -1,8 +1,6 @@
 package services
 
 import (
-	"net/http"
-
 	"github.com/better-go-auth/goauth/src/app/repository/repo_interfaces"
 	authint "github.com/better-go-auth/goauth/src/app/services/interfaces"
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
@@ -68,9 +66,9 @@ func NewAuthService(
 	}
 }
 
+// isNotFound delegates to autherr.IsNotFound, the shared status-based check.
 func isNotFound(err error) bool {
-	ae := autherr.AsAuthError(err)
-	return ae != nil && ae.StatusCode == http.StatusNotFound
+	return autherr.IsNotFound(err)
 }
 
 // acceptNotFound turns a repository "not found" into (nil, nil), so callers can write

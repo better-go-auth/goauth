@@ -2,7 +2,6 @@ package services
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 	"github.com/better-go-auth/goauth/src/plugins/pluginkit"
 	socialconfig "github.com/better-go-auth/goauth/src/plugins/social/config"
 	"github.com/better-go-auth/goauth/src/providers/authcrypto"
+	"github.com/better-go-auth/goauth/src/providers/idgen"
 )
 
 // Cookie base names of the OAuth state (better-auth's createAuthCookie("state") / ("oauth_state")).
@@ -120,15 +120,9 @@ func (e *StateError) Error() string { return e.Message }
 const randomAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-_"
 
 // randomString is better-auth's generateRandomString (alphabet a-z 0-9 A-Z - _; 64 symbols, so no modulo bias).
+// It delegates to idgen.RandomStringFrom, the shared implementation.
 func randomString(n int) string {
-	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
-		panic("social: crypto/rand failed: " + err.Error())
-	}
-	for i, b := range buf {
-		buf[i] = randomAlphabet[int(b)%len(randomAlphabet)]
-	}
-	return string(buf)
+	return idgen.RandomStringFrom(n, randomAlphabet)
 }
 
 // stateRequest are the request fields that end up in the state.
