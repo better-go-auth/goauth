@@ -1,0 +1,68 @@
+# Fix Checklist
+
+> Tracks [`2026-11-28-fix-and-implementation-plan.md`](2026-11-28-fix-and-implementation-plan.md). Finding IDs refer to [`2026-11-28-consolidated-review.md`](2026-11-28-consolidated-review.md).
+> Each phase is one commit on branch `fix/security-audit-phases`, stacked in phase order.
+> An item is ticked only when the fix is in, its regression tests pass, and `go test` (minus `src/tests/compat`) and `go test -race` on the touched packages pass.
+> If an item was already done by an earlier phase, it is marked "done in phase N" instead of being implemented twice.
+> **Tests** names the test functions added for the item.
+
+## Phase 0: Preparation
+- [ ] 0.1 Shared security test helpers (secondary storage plus preserve, 2FA user, org with roles, fake OAuth provider). Tests:
+- [ ] 0.2 One `isNotFound` / `validEmail` / random-string implementation; remove the email-OTP substring `isNotFound` (C5). Tests:
+
+## Phase 1: Critical
+- [ ] 1.1 (N1) OAuth state `additionalData` cannot set `link`, `errorURL`, `newUserURL` or other state keys; redirect URLs are re-checked at callback. Tests:
+- [ ] 1.2 (A CRIT-02) access-token `Login` runs `AfterSignIn`, so 2FA is enforced; `SessionMeta` is filled. Tests:
+- [ ] 1.3 (N2) access-token `HTTPMiddleware` checks the blacklist and live session. Tests:
+
+## Phase 2: Revocation and session integrity
+- [ ] 2.1 (A HIGH-02 / C1) No DB fallback with `PreserveSessionInDatabase` plus secondary storage. Tests:
+- [ ] 2.2 (A Medium 5b) `Get` backfill calls `trackActive`. Tests:
+- [ ] 2.3 (C4) `Get` returns DB errors instead of "no session"; cookies are not cleared on 5xx. Tests:
+- [ ] 2.4 (A HIGH-05) Admin revoke goes through `sessionMgr.Delete`; secondary storage is wired; `DeleteUserSessions` fires `SessionRevoked`. Tests:
+- [ ] 2.5 (N4) The admin ban hook fails closed on DB errors. Tests:
+- [ ] 2.6 (A HIGH-03) Cookie cache respects `Session.ExpiresAt`; refresh re-validates. Tests:
+- [ ] 2.7 (N15) `ReplaceSession` copies `ActiveTeamID` and returns the `Delete` error. Tests:
+- [ ] 2.8 (N10) `TriggerSessionRevoked` / `TriggerUserDeleted` run every hook and join the errors. Tests:
+- [ ] 2.9 (A Medium 5a) Refresh keeps `dontRemember`. Tests:
+- [ ] 2.10 (C10) Impersonation defaults to 1h; impersonation sessions are not refreshed. Tests:
+
+## Phase 3: Org authorization
+- [ ] 3.1 (N3) Creator-role guard on update-member-role and invite; role existence check. Tests:
+- [ ] 3.2 (A CRIT-01) Service-level checks in `UpdateMemberRole`. Tests:
+- [ ] 3.3 (N6) `hasRole` helper via `SplitRoles` and `CreatorRole` everywhere. Tests:
+- [ ] 3.4 (A HIGH-08.1/.2) Team belongs to org; team rows removed on leave or remove; `SetActiveTeam` checks membership. Tests:
+- [ ] 3.5 (A HIGH-08.4, N7) Atomic accept; unique member index; limit counts fail closed inside the transaction. Tests:
+- [ ] 3.6 (N8) `CreateTeamMember` errors are returned. Tests:
+- [ ] 3.7 Org functional bugs (DeleteOrg ID, delete cascade, token vs ID, L1 cache gate, role rename, N14 hook order). Tests:
+
+## Phase 4: OTP, 2FA and brute force
+- [ ] 4.1 (A HIGH-06 / C3) Atomic OTP consume (email-OTP and phone-number reset). Tests:
+- [ ] 4.2 (N5) Phone sign-in checks the password first, stores `code:0`, and reuses an unexpired code. Tests:
+- [ ] 4.3 (A HIGH-07.1, C8) Attempt counter on the 2FA challenge; TOTP replay protection. Tests:
+- [ ] 4.4 (C2, N20, A HIGH-07.3) 2FA `Enable` write order and `Verified` reset; `Disable` clears all trusted devices. Tests:
+- [ ] 4.5 (N9, C6) Rate limiters: per-key and atomic, fail closed, prune buckets. Tests:
+- [ ] 4.6 (C11b, A Low) Email-OTP reset hashes after verification; unbiased digits. Tests:
+
+## Phase 5: Admin, OAuth and adapters
+- [ ] 5.1 (A HIGH-01) Admin `UpdateUser` allowlist; sessions refreshed when role or ban changes. Tests:
+- [ ] 5.2 (N12, N13) Ban and remove self-check; soft-delete filter in the admin repo. Tests:
+- [ ] 5.3 (N17, A §3.8) Shared `callbackLink`; `LinkingEnabled` in generic-oauth; errors returned; atomic database state. Tests:
+- [ ] 5.4 (A HIGH-10) `exp` required; non-empty `sub`; JWK grace; userinfo `sub` match; scheme-restricted wildcards; escaped Discord scopes. Tests:
+- [ ] 5.5 (A Medium 1–3) Fiber Set-Cookie; operation-path matching; Expose-Headers append; bearer replaces a stale cookie. Tests:
+- [ ] 5.6 (A HIGH-04) `AuthenticateOptional` requires claims; revocation check restored; Bearer scheme enforced. Tests:
+- [ ] 5.7 (N11) jwt `Resolver` uses the interface. Tests:
+
+## Phase 6: Hardening
+- [ ] 6.1 (C7, N18) Async email sending; dummy hash on early-reject branches. Tests:
+- [ ] 6.2 (A HIGH-09) Passkey ceremony tag, unique credential ID, user verification. Tests:
+- [ ] 6.3 (A HIGH-11.1) Username derived from `displayUsername` is validated. Tests:
+- [ ] 6.4 (A §3.8a) Config defaults and validation. Tests:
+- [ ] 6.5 (A §3.7) Repo not-found and soft-delete contract; memory email uniqueness. Tests:
+- [ ] 6.6 Remaining Low items (SingleSession, bearer `finalizeHeaders`, anonymous email, one-time-token init, hook snapshot, multi-session status, magic-link). Tests:
+
+## Final
+- [ ] `go vet ./...` clean
+- [ ] `go test ./...` (minus `src/tests/compat`) passes
+- [ ] `go test -race ./src/...` passes
+- [ ] `src/tests/compat` (Node) passes, or the failure is recorded as environment-only
