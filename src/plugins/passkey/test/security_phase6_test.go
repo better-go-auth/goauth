@@ -7,6 +7,7 @@ package test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/better-go-auth/goauth/src/config"
@@ -138,15 +139,16 @@ func TestPasskey_CredentialIDUniqueIndex(t *testing.T) {
 		t.Fatal("the database accepted a duplicate credential ID")
 	}
 
-	// Step 2: a legacy table (no unique index) with duplicates keeps migrating, without the index
+	// Step 2: a legacy table (no unique index) with duplicates fails with a clear error naming the index, and
+	// the index is not created
 	if err := db.Migrator().DropIndex(&pkmodels.Passkey{}, pkmodels.CredentialIDUniqueIndex); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(row("2", "same")).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := mig.Migrate(ctx); err != nil {
-		t.Fatalf("migration must not fail while duplicates exist: %v", err)
+	if err := mig.Migrate(ctx); err == nil || !strings.Contains(err.Error(), pkmodels.CredentialIDUniqueIndex) || !strings.Contains(err.Error(), "1 duplicated") {
+		t.Fatalf("migration must fail naming the index while duplicates exist, got: %v", err)
 	}
 	if db.Migrator().HasIndex(&pkmodels.Passkey{}, pkmodels.CredentialIDUniqueIndex) {
 		t.Fatal("index must not be created while duplicates exist")

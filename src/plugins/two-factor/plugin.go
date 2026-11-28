@@ -7,6 +7,7 @@ package twofactor
 import (
 	"context"
 	"errors"
+	tfmodels "github.com/better-go-auth/goauth/src/plugins/two-factor/models"
 
 	"github.com/better-go-auth/goauth/src/models/dtos"
 	"github.com/better-go-auth/goauth/src/models/migration"
@@ -161,3 +162,6 @@ func (h *hookService) UserDeleted(ctx context.Context, userID string) error {
 func (p *Plugin) SchemaFields() dtos.SchemaFields {
 	return dtos.SchemaFields{User: []string{dtos.FieldTwoFactorEnabled}}
 }
+
+// Models returns the two-factor plugin's GORM models (plugin.ModelProvider); it works before Init.
+func (p *Plugin) Models() []any { return tfmodels.TwoFactorModels() }

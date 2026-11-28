@@ -2,52 +2,46 @@ package models
 
 import (
 	"testing"
+
+	"github.com/better-go-auth/goauth/src/common/naming"
+	"gorm.io/gorm/schema"
 )
 
-// mockNamer implements TableNamer for testing.
-type mockNamer struct {
-	prefix string
-}
-
-func (m mockNamer) TableName(table string) string {
-	return m.prefix + table
-}
-
-func TestTableNames_PureGo(t *testing.T) {
-	// Step 1: Default global table names without prefix
-	SetTableNames("", nil)
-	if got := TableName(ModelUser); got != "user" {
+// TestTableName_FollowsNamer checks the TableName(namer) methods: defaults, a goauth Namer with prefix and
+// overrides, and two namers in one process.
+func TestTableName_FollowsNamer(t *testing.T) {
+	// Step 1: a plain namer falls back to better-auth's names
+	plain := schema.NamingStrategy{}
+	if got := (User{}).TableName(plain); got != "user" {
 		t.Errorf("default user table: got %q, want %q", got, "user")
 	}
-	if got := TableName(ModelSession); got != "session" {
-		t.Errorf("default session table: got %q, want %q", got, "session")
+	if got := (Verification{}).TableName(plain); got != "verification" {
+		t.Errorf("default verification table: got %q", got)
 	}
 
-	// Step 2: Global prefix and overrides
-	SetTableNames("auth_", map[string]string{
-		ModelUser: "app_users",
-	})
-	if got := TableName(ModelUser); got != "auth_app_users" {
-		t.Errorf("overridden user table: got %q, want %q", got, "auth_app_users")
+	// Step 2: a goauth Namer with a prefix and an override
+	custom := naming.Wrap(nil, naming.Config{TablePrefix: "auth_", TableNames: map[string]string{ModelUser: "app_users"}})
+	if got := (User{}).TableName(custom); got != "auth_app_users" {
+		t.Errorf("custom user table: got %q, want %q", got, "auth_app_users")
 	}
-	if got := TableName(ModelSession); got != "auth_session" {
-		t.Errorf("prefixed session table: got %q, want %q", got, "auth_session")
+	if got := (Session{}).TableName(custom); got != "auth_session" {
+		t.Errorf("custom session table: got %q, want %q", got, "auth_session")
 	}
 
-	// Step 3: ResolveTableName with custom TableNamer
-	custom := mockNamer{prefix: "custom_"}
-	if got := ResolveTableName(custom, ModelUser); got != "custom_app_users" {
-		t.Errorf("custom namer with override: got %q, want %q", got, "custom_app_users")
-	}
-	if got := ResolveTableName(custom, ModelVerification); got != "custom_verification" {
-		t.Errorf("custom namer without override: got %q, want %q", got, "custom_verification")
+	// Step 3: the GORM preset follows the host namer
+	gormNamer := naming.Wrap(schema.NamingStrategy{}, naming.Config{Preset: naming.PresetGORM})
+	if got := (Account{}).TableName(gormNamer); got != "accounts" {
+		t.Errorf("gorm account table: got %q, want %q", got, "accounts")
 	}
 
-	// Step 4: ResolveTableName with nil namer falls back to global
-	if got := ResolveTableName(nil, ModelUser); got != "auth_app_users" {
-		t.Errorf("nil namer fallback: got %q, want %q", got, "auth_app_users")
+	// Step 4: another configuration in the same process is not affected
+	if got := (User{}).TableName(custom); got != "auth_app_users" {
+		t.Errorf("custom user table after other namers: got %q", got)
 	}
+}
 
-	// Reset for other tests
-	SetTableNames("", nil)
+func TestCoreModels(t *testing.T) {
+	if got := len(CoreModels()); got != 4 {
+		t.Fatalf("CoreModels = %d models, want 4", got)
+	}
 }

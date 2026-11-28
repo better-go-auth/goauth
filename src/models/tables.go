@@ -1,10 +1,12 @@
 package models
 
 import (
-	"sync"
+	"github.com/better-go-auth/goauth/src/common/naming"
+	"gorm.io/gorm/schema"
 )
 
-// better-auth model names; tables are named after them unless overridden.
+// better-auth model names. They key the table and column configuration (GoAuthConfig.TableNames / Columns)
+// and, under the default preset, are the table names themselves.
 const (
 	ModelUser             = "user"
 	ModelSession          = "session"
@@ -21,51 +23,30 @@ const (
 	ModelPasskey          = "passkey"
 )
 
-var (
-	tableMu        sync.RWMutex
-	tablePrefix    string
-	tableOverrides = map[string]string{}
-)
-
-// SetTableNames sets the global prefix and per-model overrides (model -> table).
-func SetTableNames(prefix string, overrides map[string]string) {
-	tableMu.Lock()
-	defer tableMu.Unlock()
-	tablePrefix = prefix
-	tableOverrides = map[string]string{}
-	for model, table := range overrides {
-		if table != "" {
-			tableOverrides[model] = table
-		}
-	}
+func init() {
+	naming.Register(ModelUser, &User{})
+	naming.Register(ModelSession, &Session{})
+	naming.Register(ModelAccount, &Account{})
+	naming.Register(ModelVerification, &Verification{})
 }
 
-// TableNamer abstracts table name resolution across ORMs (e.g., GORM schema.Namer, Bun, or custom namers).
-type TableNamer interface {
-	TableName(table string) string
+// CoreModels returns pointers to goauth's core GORM models (the tables every installation needs), parents
+// before children.
+func CoreModels() []any {
+	return []any{&User{}, &Session{}, &Account{}, &Verification{}}
 }
 
-// TableName returns the table used for a better-auth model name from global configuration.
-func TableName(model string) string {
-	tableMu.RLock()
-	defer tableMu.RUnlock()
-	if t, ok := tableOverrides[model]; ok {
-		return tablePrefix + t
-	}
-	return tablePrefix + model
-}
+// TableName implements schema.TablerWithNamer: the table follows the namer of the database the model is
+// parsed on (see the naming package), so a host struct that is also called User never collides with it.
+func (User) TableName(namer schema.Namer) string { return naming.TableFor(namer, ModelUser) }
 
-// ResolveTableName resolves a model's table name using the provided namer if available,
-// falling back to the global table configuration.
-func ResolveTableName(namer TableNamer, model string) string {
-	if namer != nil {
-		tableMu.RLock()
-		ov, hasOv := tableOverrides[model]
-		tableMu.RUnlock()
-		if hasOv {
-			return namer.TableName(ov)
-		}
-		return namer.TableName(model)
-	}
-	return TableName(model)
+// TableName implements schema.TablerWithNamer.
+func (Session) TableName(namer schema.Namer) string { return naming.TableFor(namer, ModelSession) }
+
+// TableName implements schema.TablerWithNamer.
+func (Account) TableName(namer schema.Namer) string { return naming.TableFor(namer, ModelAccount) }
+
+// TableName implements schema.TablerWithNamer.
+func (Verification) TableName(namer schema.Namer) string {
+	return naming.TableFor(namer, ModelVerification)
 }

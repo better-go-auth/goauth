@@ -4,6 +4,7 @@ package passkey
 import (
 	"context"
 	"fmt"
+	pkmodels "github.com/better-go-auth/goauth/src/plugins/passkey/models"
 
 	"github.com/better-go-auth/goauth/src/models/migration"
 	"github.com/better-go-auth/goauth/src/plugins"
@@ -124,3 +125,6 @@ func (h *passkeyHookService) UserDeleted(ctx context.Context, userID string) err
 	}
 	return h.plugin.service.DeleteUserPasskeys(ctx, userID)
 }
+
+// Models returns the passkey plugin's GORM models (plugin.ModelProvider); it works before Init.
+func (p *Plugin) Models() []any { return pkmodels.PasskeyModels() }

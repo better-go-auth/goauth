@@ -36,13 +36,14 @@ func widenIDs(db *gorm.DB) error {
 		if err != nil {
 			continue
 		}
+		idCol := gormutil.Col(db, model, "ID").Name
 		for _, col := range cols {
-			if col.Name() != "id" {
+			if col.Name() != idCol {
 				continue
 			}
 			length, _ := col.Length()
 			if length > 0 && length < 32 {
-				if err := m.AlterColumn(model, "id"); err != nil {
+				if err := m.AlterColumn(model, "ID"); err != nil {
 					return fmt.Errorf("widen id: %w", err)
 				}
 			}
@@ -100,14 +101,24 @@ func caseSensitiveTokens(db *gorm.DB) error {
 	if db.Dialector.Name() != "mysql" {
 		return nil
 	}
-	// Step 1: session tokens
+	// Step 1: resolve the physical table and column names through the schema (naming strategy and overrides apply)
+	session, user := &models.Session{}, &models.User{}
+	sessionStmt := &gorm.Statement{DB: db}
+	if err := sessionStmt.Parse(session); err != nil {
+		return fmt.Errorf("parse session: %w", err)
+	}
+	userStmt := &gorm.Statement{DB: db}
+	if err := userStmt.Parse(user); err != nil {
+		return fmt.Errorf("parse user: %w", err)
+	}
+	// Step 2: session tokens
 	if err := db.Exec("ALTER TABLE ? MODIFY ? VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL",
-		clause.Table{Name: models.ResolveTableName(db.NamingStrategy, models.ModelSession)}, clause.Column{Name: "token"}).Error; err != nil {
+		clause.Table{Name: sessionStmt.Schema.Table}, gormutil.Col(db, session, "Token")).Error; err != nil {
 		return err
 	}
-	// Step 2: usernames (nullable); lookups are exact, the username plugin normalizes before querying
+	// Step 3: usernames (nullable); lookups are exact, the username plugin normalizes before querying
 	return db.Exec("ALTER TABLE ? MODIFY ? VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL",
-		clause.Table{Name: models.ResolveTableName(db.NamingStrategy, models.ModelUser)}, clause.Column{Name: "username"}).Error
+		clause.Table{Name: userStmt.Schema.Table}, gormutil.Col(db, user, "Username")).Error
 }
 
 // PrepareLegacyColumns renames and merges pre-better-auth columns. It must run before AutoMigrate
@@ -116,10 +127,13 @@ func PrepareLegacyColumns(db *gorm.DB) error {
 	m := db.Migrator()
 	session := &models.Session{}
 	if m.HasTable(session) {
+		// the first name of each pair is the legacy column of old databases; the target is resolved
+		// through the schema so a renamed column keeps working
+		tokenCol := gormutil.Col(db, session, "Token").Name
 		for _, c := range [][2]string{
-			{"active_org_id", "active_organization_id"},
-			{"org_role_id", "active_organization_role"},
-			{"active_org_type", "active_organization_type"},
+			{"active_org_id", gormutil.Col(db, session, "ActiveOrganizationID").Name},
+			{"org_role_id", gormutil.Col(db, session, "ActiveOrganizationRole").Name},
+			{"active_org_type", gormutil.Col(db, session, "ActiveOrganizationType").Name},
 		} {
 			if m.HasColumn(session, c[0]) && !m.HasColumn(session, c[1]) {
 				if err := m.RenameColumn(session, c[0], c[1]); err != nil {
@@ -128,12 +142,13 @@ func PrepareLegacyColumns(db *gorm.DB) error {
 			}
 		}
 		if m.HasColumn(session, "hashed_token") {
-			if !m.HasColumn(session, "token") {
-				if err := m.RenameColumn(session, "hashed_token", "token"); err != nil {
+			if !m.HasColumn(session, tokenCol) {
+				if err := m.RenameColumn(session, "hashed_token", tokenCol); err != nil {
 					return fmt.Errorf("rename session.hashed_token: %w", err)
 				}
 			} else {
-				if err := db.Model(session).Where("token IS NULL").UpdateColumn("token", gorm.Expr("hashed_token")).Error; err != nil {
+				if err := db.Model(session).Where(clause.Eq{Column: clause.Column{Name: tokenCol}, Value: nil}).
+					UpdateColumn(tokenCol, gorm.Expr("?", clause.Column{Name: "hashed_token"})).Error; err != nil {
 					return fmt.Errorf("merge session.hashed_token: %w", err)
 				}
 				if err := m.DropColumn(session, "hashed_token"); err != nil {
@@ -162,10 +177,11 @@ func PrepareLegacyColumns(db *gorm.DB) error {
 func nullEmptyUsernames(db *gorm.DB) error {
 	m := db.Migrator()
 	user := &models.User{}
-	if !m.HasTable(user) || !m.HasColumn(user, "username") {
+	usernameCol := gormutil.Col(db, user, "Username")
+	if !m.HasTable(user) || !m.HasColumn(user, usernameCol.Name) {
 		return nil
 	}
-	if err := db.Model(user).Where("username = ?", "").UpdateColumn("username", nil).Error; err != nil {
+	if err := db.Model(user).Where(clause.Eq{Column: usernameCol, Value: ""}).UpdateColumn(usernameCol.Name, nil).Error; err != nil {
 		return fmt.Errorf("null empty user.username: %w", err)
 	}
 	return nil
@@ -174,8 +190,9 @@ func nullEmptyUsernames(db *gorm.DB) error {
 // backfillUserNames fills the better-auth `name` column for users created before it existed.
 func backfillUserNames(db *gorm.DB) error {
 	var users []models.User
-	return db.Select("id", "first_name", "last_name", "name").
-		Where("name = ? OR name IS NULL", "").
+	nameCol := gormutil.Col(db, &models.User{}, "Name")
+	return db.Select(gormutil.ColNames(db, &models.User{}, "ID", "FirstName", "LastName", "Name")).
+		Where(clause.Or(clause.Eq{Column: nameCol, Value: ""}, clause.Eq{Column: nameCol, Value: nil})).
 		FindInBatches(&users, 500, func(tx *gorm.DB, _ int) error {
 			for i := range users {
 				name := users[i].DisplayNameOrFull()

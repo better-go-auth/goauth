@@ -3,6 +3,7 @@ package org_test
 import (
 	"context"
 	"database/sql/driver"
+	"gorm.io/gorm/clause"
 	"testing"
 
 	coremodels "github.com/better-go-auth/goauth/src/models"
@@ -59,7 +60,8 @@ func TestPermission_DatabaseOperations(t *testing.T) {
 
 		// Step 4: Verify raw database column text in the DB engine
 		var rawJSON string
-		err = db.Raw("SELECT permission FROM organization_roles WHERE id = ?", roleID).Scan(&rawJSON).Error
+		err = db.Raw("SELECT ? FROM ? WHERE ? = ?", clause.Column{Name: "permission"}, clause.Table{Name: "organizationRole"},
+			clause.Column{Name: "id"}, roleID).Scan(&rawJSON).Error
 		require.NoError(t, err)
 		require.JSONEq(t, `{"infra":["read","deploy","restart"],"databases":["backup","read"]}`, rawJSON)
 
@@ -77,7 +79,8 @@ func TestPermission_DatabaseOperations(t *testing.T) {
 		require.False(t, updated.Permission.HasAction("monitoring", "write"))
 
 		// Step 6: Verify updated raw database text
-		err = db.Raw("SELECT permission FROM organization_roles WHERE id = ?", roleID).Scan(&rawJSON).Error
+		err = db.Raw("SELECT ? FROM ? WHERE ? = ?", clause.Column{Name: "permission"}, clause.Table{Name: "organizationRole"},
+			clause.Column{Name: "id"}, roleID).Scan(&rawJSON).Error
 		require.NoError(t, err)
 		require.JSONEq(t, `{"*":["read"],"infra":["*"]}`, rawJSON)
 

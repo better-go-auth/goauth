@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"github.com/better-go-auth/goauth/src/common/naming"
 	"net/http"
 	"time"
 
@@ -102,6 +103,19 @@ type GoAuthConfig struct {
 	TablePrefix string
 	// TableNames overrides tables per better-auth model name, like better-auth's modelName (e.g. {"user": "users"}).
 	TableNames map[string]string
+	// Naming selects the base naming of goauth's tables and columns: NamingBetterAuth (default, better-auth's
+	// names, safe to share a database with TypeScript better-auth) or NamingGORM (the host's NamingStrategy
+	// names them like any host model: users, sessions, team_members; see UseGORMNaming).
+	Naming NamingPreset
+	// ColumnCase selects the column spelling of NamingBetterAuth: ColumnSnake (default, user_id) or
+	// ColumnCamel (better-auth's field names, userId). Ignored by NamingGORM.
+	ColumnCase ColumnCase
+	// Columns overrides columns per model and field, like better-auth's `fields` option: model name (e.g.
+	// "user") -> field name (the json name, e.g. "emailVerified"; the Go field name works too) -> column name.
+	Columns map[string]map[string]string
+	// Migration selects what SetupGoAuth does with the schema: MigrateAuto (default), MigrateVerify (check
+	// only, for hosts that own DDL through Atlas or their own migrations) or MigrateOff.
+	Migration MigrationMode
 	// SendEmailAsync sends verification, password-reset and email-OTP emails from a bounded background
 	// worker instead of inside the request (nil = true). The request then answers in the same time
 	// whether or not the address has an account, and a slow mail server does not hold requests; the
@@ -112,6 +126,50 @@ type GoAuthConfig struct {
 	// SendEmailTimeout bounds one background send (default 30s).
 	SendEmailTimeout time.Duration
 }
+
+// NamingPreset selects where goauth's table and column names come from (see GoAuthConfig.Naming).
+type NamingPreset = naming.Preset
+
+// ColumnCase selects the column spelling of the better-auth naming preset (see GoAuthConfig.ColumnCase).
+type ColumnCase = naming.ColumnCase
+
+const (
+	// NamingBetterAuth (zero value) uses better-auth's table names and snake_case columns.
+	NamingBetterAuth = naming.PresetBetterAuth
+	// NamingGORM lets the host's gorm NamingStrategy name goauth's tables and columns.
+	NamingGORM = naming.PresetGORM
+	// ColumnSnake (zero value) names columns user_id, email_verified, ...
+	ColumnSnake = naming.ColumnSnake
+	// ColumnCamel names columns after better-auth's fields: userId, emailVerified, ...
+	ColumnCamel = naming.ColumnCamel
+)
+
+// UseGORMNaming switches goauth to the host's GORM naming conventions (config.GoAuth.Naming = NamingGORM). Use
+// it for applications that do not share the database with TypeScript better-auth.
+func (g *GoAuthConfig) UseGORMNaming() { g.Naming = NamingGORM }
+
+// NamingConfig returns the naming configuration of the section.
+func (g GoAuthConfig) NamingConfig() naming.Config {
+	return naming.Config{
+		Preset:      g.Naming,
+		ColumnCase:  g.ColumnCase,
+		TablePrefix: g.TablePrefix,
+		TableNames:  g.TableNames,
+		Columns:     g.Columns,
+	}
+}
+
+// MigrationMode selects what SetupGoAuth does with the database schema (see GoAuthConfig.Migration).
+type MigrationMode int
+
+const (
+	// MigrateAuto (zero value) creates and updates goauth's tables: the core migrator and every plugin migrator.
+	MigrateAuto MigrationMode = iota
+	// MigrateVerify runs no DDL and fails when a table or column goauth needs is missing.
+	MigrateVerify
+	// MigrateOff runs no DDL and checks nothing.
+	MigrateOff
+)
 
 // SyncEmail returns a GoAuthConfig.SendEmailAsync value that sends emails inline (SendEmailAsync = config.SyncEmail()).
 func SyncEmail() *bool { f := false; return &f }

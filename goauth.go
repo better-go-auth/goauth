@@ -16,8 +16,8 @@ import (
 	"github.com/better-go-auth/goauth/src/common/autherr"
 	"github.com/better-go-auth/goauth/src/common/gormutil"
 	"github.com/better-go-auth/goauth/src/common/interfaces"
+	"github.com/better-go-auth/goauth/src/common/naming"
 	"github.com/better-go-auth/goauth/src/config"
-	"github.com/better-go-auth/goauth/src/models"
 	"github.com/better-go-auth/goauth/src/models/dtos"
 	"github.com/better-go-auth/goauth/src/models/migration"
 	core_migration "github.com/better-go-auth/goauth/src/models/migration/core-migration"
@@ -79,6 +79,10 @@ type GoAuthOptions struct {
 	TxManager        interfaces.ITransactionManager
 	SecondaryStorage sec_storage.SecondaryStorage
 	Plugins          []plugin.Plugin
+	// HostModels optionally lists the host application's own GORM models (pointers). SetupGoAuth and Namer
+	// fail when one of them maps to a table that belongs to goauth (e.g. a host User on the "user" table
+	// under SingularTable naming), so a collision is reported at start-up instead of corrupting data.
+	HostModels []any
 }
 
 // Plugin returns the registered plugin by ID, or nil if not found.
@@ -130,9 +134,18 @@ func SetupGoAuth(ctx context.Context, api huma.API, opts GoAuthOptions) (*GoAuth
 	// get the client IP / user agent for new sessions and user callbacks receive the request
 	api.UseMiddleware(humaadapter.RequestContext())
 
-	models.SetTableNames(opts.GoAuth.TablePrefix, opts.GoAuth.TableNames)
 	if opts.Conn != nil {
-		opts.Conn.Config.NamingStrategy = gormutil.NewNamingStrategy(opts.GoAuth.TablePrefix, opts.GoAuth.TableNames)
+		// goauth wraps the host's NamingStrategy instead of replacing it: host models keep the host's names,
+		// goauth's models get theirs from the configured preset. This must happen before the host (or goauth)
+		// parses any goauth model on this *gorm.DB, because GORM caches each model's schema per database.
+		namer, err := naming.Install(opts.Conn, opts.GoAuth.NamingConfig())
+		if err != nil {
+			return nil, err
+		}
+		// refuse two goauth models on one table and host models on a goauth table
+		if err := checkTables(namer, Models(opts.Plugins...), opts.HostModels); err != nil {
+			return nil, err
+		}
 		gormutil.RegisterCallbacks(opts.Conn)
 	}
 
@@ -161,12 +174,20 @@ func SetupGoAuth(ctx context.Context, api huma.API, opts GoAuthOptions) (*GoAuth
 		repos = verifycleanup.Wrap(repos)
 	}
 
-	// 2. Resolve Migrator
+	// 2. Resolve Migrator. GoAuth.Migration decides whether anything runs: MigrateAuto (default) runs the core
+	// migrator (or opts.Migrator) and later every plugin migrator, MigrateVerify only checks that the tables
+	// and columns exist (the host owns the DDL), MigrateOff does nothing.
+	autoMigrate := opts.GoAuth.Migration == config.MigrateAuto
+	if opts.GoAuth.Migration == config.MigrateVerify && opts.Conn != nil {
+		if err := verifySchema(opts.Conn, Models(opts.Plugins...)); err != nil {
+			return nil, err
+		}
+	}
 	migrator := opts.Migrator
 	if migrator == nil && opts.Conn != nil {
 		migrator = core_migration.NewGORMAdminMigrator(opts.Conn)
 	}
-	if migrator != nil {
+	if migrator != nil && autoMigrate {
 		if err := migrator.Migrate(ctx); err != nil {
 			return nil, err
 		}
@@ -285,9 +306,9 @@ func SetupGoAuth(ctx context.Context, api huma.API, opts GoAuthOptions) (*GoAuth
 		}
 	}
 
-	// Phase 2: Run migrations for all plugins (now fully configured with DB)
+	// Phase 2: Run migrations for all plugins (now fully configured with DB); skipped unless GoAuth.Migration is MigrateAuto
 	for _, p := range opts.Plugins {
-		if p == nil {
+		if p == nil || !autoMigrate {
 			continue
 		}
 		if mig := p.Migrator(); mig != nil {

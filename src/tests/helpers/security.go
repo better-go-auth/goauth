@@ -442,7 +442,7 @@ func (e *SecurityEnv) CreateAdmin(t testing.TB, email string) *TestUser {
 	// Step 1: a normal user
 	u := e.SignUp(t, email)
 	// Step 2: promote it in the database
-	if err := e.DB.Model(&models.User{}).Where("id = ?", u.ID).Update("role", "admin").Error; err != nil {
+	if err := e.DB.Model(&models.User{}).Where(&models.User{Base: models.Base{ID: u.ID}}, "ID").Update("Role", "admin").Error; err != nil {
 		t.Fatalf("helpers: promote admin: %v", err)
 	}
 	// Step 3: a fresh browser and session that sees the new role
@@ -484,7 +484,7 @@ func (u *TestUser) CookieHeader(names ...string) string {
 func (e *SecurityEnv) DBSessionCount(t testing.TB, userID string) int64 {
 	t.Helper()
 	var n int64
-	if err := e.DB.Model(&models.Session{}).Where("user_id = ?", userID).Count(&n).Error; err != nil {
+	if err := e.DB.Model(&models.Session{}).Where(&models.Session{UserID: userID}, "UserID").Count(&n).Error; err != nil {
 		t.Fatalf("helpers: count sessions: %v", err)
 	}
 	return n

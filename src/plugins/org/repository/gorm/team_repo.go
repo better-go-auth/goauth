@@ -52,7 +52,7 @@ func (r *TeamRepo) ListTeamsByOrgID(ctx context.Context, orgID string, pagi mode
 	if pagi.Limit > 0 {
 		limit = pagi.Limit
 	}
-	if err := q.Limit(limit).Offset(pagi.Offset).Order("created_at DESC").Find(&teams).Error; err != nil {
+	if err := q.Limit(limit).Offset(pagi.Offset).Order(gormutil.OrderBy(r.db, &models.Team{}, "CreatedAt", true)).Find(&teams).Error; err != nil {
 		return nil, 0, fmt.Errorf("gorm/team: list: %w", err)
 	}
 	return teams, total, nil
@@ -116,7 +116,7 @@ func (r *TeamMemberRepo) ListMembersByTeamID(ctx context.Context, teamID string,
 	if pagi.Limit > 0 {
 		limit = pagi.Limit
 	}
-	if err := q.Preload("User").Limit(limit).Offset(pagi.Offset).Order("created_at DESC").Find(&out).Error; err != nil {
+	if err := q.Preload("User").Limit(limit).Offset(pagi.Offset).Order(gormutil.OrderBy(r.db, &models.TeamMember{}, "CreatedAt", true)).Find(&out).Error; err != nil {
 		return nil, 0, fmt.Errorf("gorm/team-member: list: %w", err)
 	}
 	return out, total, nil
@@ -202,7 +202,7 @@ func (r *OrganizationRoleRepo) UpdateRole(ctx context.Context, orgID, role strin
 	// Step 1: Execute update statement with new permission document
 	result := getDB(ctx, r.db).Model(&models.OrganizationRole{}).
 		Where(&models.OrganizationRole{OrganizationID: orgID, Role: role}, "OrganizationID", "Role").
-		Updates(map[string]any{"permission": permission})
+		Updates(map[string]any{"Permission": permission})
 	if result.Error != nil {
 		return nil, fmt.Errorf("gorm/org-role: update: %w", result.Error)
 	}

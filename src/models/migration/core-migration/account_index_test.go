@@ -25,7 +25,7 @@ func TestMigrateDropsUserProviderIndex(t *testing.T) {
 	if err := NewGORMAdminMigrator(db).Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Exec("CREATE UNIQUE INDEX idx_user_provider ON ? (user_id, provider_id)", clause.Table{Name: models.ResolveTableName(db.NamingStrategy, models.ModelAccount)}).Error; err != nil {
+	if err := db.Exec("CREATE UNIQUE INDEX idx_user_provider ON ? (user_id, provider_id)", clause.Table{Name: "account"}).Error; err != nil {
 		t.Fatal(err)
 	}
 	// Step 2: migrating again drops it

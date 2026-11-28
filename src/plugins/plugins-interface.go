@@ -86,6 +86,15 @@ type SchemaFieldsProvider interface {
 	SchemaFields() dtos.SchemaFields
 }
 
+// ModelProvider is an optional interface for plugins that own database tables. Models returns pointers to the
+// plugin's GORM model structs (e.g. []any{&Organization{}, &Member{}}). It is static: it must work on a
+// freshly constructed plugin, without Init having run, so tools (Atlas loaders, the host's AutoMigrate) can
+// collect every table through goauth.Models without a database. Plugins that only extend core tables (admin,
+// username, ...) need not implement it: core models are always included.
+type ModelProvider interface {
+	Models() []any
+}
+
 // HookProvider is an optional interface plugins can implement to provide a HookService.
 type HookProvider interface {
 	Hooks() HookService

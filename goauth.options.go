@@ -15,5 +15,8 @@ func (opts *GoAuthOptions) Validate() error {
 		return errors.New("goauth: either database connection (Conn) or Repositories must be provided")
 	}
 
+	if err := validateMigrationMode(opts.GoAuth.Migration); err != nil {
+		return err
+	}
 	return opts.AuthConfig.Validate()
 }

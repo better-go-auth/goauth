@@ -3,12 +3,11 @@ package gorm_migrator
 import (
 	"context"
 	"fmt"
-	"log/slog"
 
+	"github.com/better-go-auth/goauth/src/common/gormutil"
 	"github.com/better-go-auth/goauth/src/models/migration"
 	"github.com/better-go-auth/goauth/src/plugins/org/models"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 // GORMOrgMigrator implements IMigrator for Org module models.
@@ -21,8 +20,30 @@ func NewGORMOrgMigrator(db *gorm.DB) migration.IMigrator {
 	return &GORMOrgMigrator{db: db}
 }
 
+// MemberOrgUserIndex is the unique index on member (organization_id, user_id). It is declared on the
+// Member struct tags, so AutoMigrate (and Atlas) create it.
+const MemberOrgUserIndex = "idx_member_org_user"
+
 // Migrate runs GORM AutoMigrate on Org models (Organization, Member, Invitation, OrgPermission).
+//
+// Behavior change from earlier releases: the one-membership-per-(organization, user) unique index used to be
+// created by raw SQL that skipped it (and logged an error) when duplicates existed. It now lives on the
+// Member struct tags, so AutoMigrate would fail on a database holding duplicate memberships; they are
+// checked first and Migrate returns a clear error naming the table, the index and the number of duplicated
+// pairs. Delete the extra member rows, then migrate again.
 func (m *GORMOrgMigrator) Migrate(_ context.Context) error {
+	// Step 1: refuse to create the unique member index over existing duplicates
+	if !m.db.Migrator().HasIndex(&models.Member{}, MemberOrgUserIndex) {
+		duplicates, table, err := gormutil.CountDuplicates(m.db, &models.Member{}, "OrganizationID", "UserID")
+		if err != nil {
+			return fmt.Errorf("gorm/migrate-org: %w", err)
+		}
+		if duplicates > 0 {
+			return fmt.Errorf("gorm/migrate-org: table %q holds %d duplicated (organization, user) memberships, so the unique index %q cannot be created; "+
+				"delete the extra member rows and migrate again", table, duplicates, MemberOrgUserIndex)
+		}
+	}
+	// Step 2: create or update the tables and their indexes
 	err := m.db.AutoMigrate(
 		&models.Organization{},
 		&models.Member{},
@@ -35,58 +56,12 @@ func (m *GORMOrgMigrator) Migrate(_ context.Context) error {
 	if err != nil {
 		return fmt.Errorf("gorm/migrate-org: %w", err)
 	}
-	// has-many constraints live on the child table, so AutoMigrate(&Organization{}) does not create them
+	// Step 3: has-many constraints live on the child table, so AutoMigrate(&Organization{}) does not create them
 	m2 := m.db.Migrator()
 	if !m2.HasConstraint(&models.Organization{}, "Sessions") {
 		if err := m2.CreateConstraint(&models.Organization{}, "Sessions"); err != nil {
 			return fmt.Errorf("gorm/migrate-org: session.activeOrganizationId foreign key: %w", err)
 		}
-	}
-	// one membership per (organization, user): concurrent invitation accepts cannot both insert
-	if err := ensureMemberUniqueIndex(m.db); err != nil {
-		return fmt.Errorf("gorm/migrate-org: %w", err)
-	}
-	return nil
-}
-
-// MemberOrgUserIndex is the unique index on member (organization_id, user_id).
-const MemberOrgUserIndex = "idx_member_org_user"
-
-// ensureMemberUniqueIndex creates the unique (organization_id, user_id) index on the member table
-// (SQLite, Postgres and MySQL share the CREATE UNIQUE INDEX syntax). It is created here rather than through a
-// struct tag so that a database that already holds duplicate memberships keeps booting: in that case nothing
-// is deleted, the index is skipped and an error is logged naming the duplicates to clean up (the service's
-// own membership checks still apply). The next migration run creates the index once the duplicates are gone.
-func ensureMemberUniqueIndex(db *gorm.DB) error {
-	// Step 1: nothing to do once the index exists
-	mig := db.Migrator()
-	member := &models.Member{}
-	if mig.HasIndex(member, MemberOrgUserIndex) {
-		return nil
-	}
-	// Step 2: resolve the physical table and column names (naming strategy and overrides apply)
-	stmt := &gorm.Statement{DB: db}
-	if err := stmt.Parse(member); err != nil {
-		return fmt.Errorf("parse member: %w", err)
-	}
-	table := clause.Table{Name: stmt.Schema.Table}
-	orgCol := clause.Column{Name: stmt.Schema.LookUpField("OrganizationID").DBName}
-	userCol := clause.Column{Name: stmt.Schema.LookUpField("UserID").DBName}
-	// Step 3: refuse (without failing the migration) while duplicate memberships exist
-	var duplicates int64
-	if err := db.Raw("SELECT COUNT(*) FROM (SELECT ?, ? FROM ? GROUP BY ?, ? HAVING COUNT(*) > 1) dup",
-		orgCol, userCol, table, orgCol, userCol).Scan(&duplicates).Error; err != nil {
-		return fmt.Errorf("count duplicate members: %w", err)
-	}
-	if duplicates > 0 {
-		slog.Error("gorm/migrate-org: duplicate (organization, user) memberships found; the unique member index was NOT created. "+
-			"Delete the extra member rows, then restart to create it",
-			"table", stmt.Schema.Table, "index", MemberOrgUserIndex, "duplicatePairs", duplicates)
-		return nil
-	}
-	// Step 4: create the index
-	if err := db.Exec("CREATE UNIQUE INDEX ? ON ? (?, ?)", clause.Column{Name: MemberOrgUserIndex}, table, orgCol, userCol).Error; err != nil {
-		return fmt.Errorf("create %s: %w", MemberOrgUserIndex, err)
 	}
 	return nil
 }

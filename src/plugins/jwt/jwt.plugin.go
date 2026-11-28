@@ -378,3 +378,6 @@ func appendExposed(current, toAdd string) string {
 	}
 	return current + ", " + toAdd
 }
+
+// Models returns the JWT plugin's GORM models (plugin.ModelProvider); it works before Init.
+func (p *Plugin) Models() []any { return jwtmodels.JWKModels() }

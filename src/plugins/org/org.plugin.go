@@ -2,6 +2,7 @@ package org
 
 import (
 	"fmt"
+	orgmodels "github.com/better-go-auth/goauth/src/plugins/org/models"
 	"net/http"
 
 	"github.com/better-go-auth/goauth/src/models/dtos"
@@ -246,3 +247,6 @@ func (p *OrgPlugin) SchemaFields() dtos.SchemaFields {
 	}
 	return dtos.SchemaFields{Session: session}
 }
+
+// Models returns the organization plugin's GORM models (plugin.ModelProvider); it works before Init.
+func (p *OrgPlugin) Models() []any { return orgmodels.OrgModels() }

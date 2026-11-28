@@ -2,19 +2,31 @@ package models
 
 import (
 	"time"
+
+	"github.com/better-go-auth/goauth/src/common/naming"
+	coremodels "github.com/better-go-auth/goauth/src/models"
+	"gorm.io/gorm/schema"
 )
 
 // JWK represents the database model for stored cryptographic keys.
 // Matches Better Auth's jwks schema: id, publicKey, privateKey, createdAt, expiresAt.
 type JWK struct {
 	ID         string     `gorm:"primaryKey;size:255" json:"id"`
-	PublicKey  string     `gorm:"type:text;not null;column:public_key" json:"publicKey"`
-	PrivateKey string     `gorm:"type:text;not null;column:private_key" json:"privateKey"`
-	CreatedAt  time.Time  `gorm:"not null;column:created_at" json:"createdAt"`
+	PublicKey  string     `gorm:"type:text;not null" json:"publicKey"`
+	PrivateKey string     `gorm:"type:text;not null" json:"privateKey"`
+	CreatedAt  time.Time  `gorm:"not null" json:"createdAt"`
 	ExpiresAt  *time.Time `gorm:"column:expires_at" json:"expiresAt,omitempty"`
-	Alg        string     `gorm:"size:50;column:alg" json:"alg,omitempty"`
-	Crv        string     `gorm:"size:50;column:crv" json:"crv,omitempty"`
+	Alg        string     `gorm:"size:50" json:"alg,omitempty"`
+	Crv        string     `gorm:"size:50" json:"crv,omitempty"`
 }
+
+// JWKModels returns pointers to the JWT plugin's GORM models.
+func JWKModels() []any { return []any{&JWK{}} }
+
+func init() { naming.Register(coremodels.ModelJWKS, &JWK{}) }
+
+// TableName implements schema.TablerWithNamer (see the naming package).
+func (JWK) TableName(n schema.Namer) string { return naming.TableFor(n, coremodels.ModelJWKS) }
 
 // JWKKey represents a single public key entry in the JWKS set.
 type JWKKey struct {

@@ -3,7 +3,9 @@ package models
 import (
 	"time"
 
+	"github.com/better-go-auth/goauth/src/common/naming"
 	coremodels "github.com/better-go-auth/goauth/src/models"
+	"gorm.io/gorm/schema"
 )
 
 type OrgStatus string
@@ -49,10 +51,12 @@ const (
 // Member is better-auth's `member` model: a user's role in an organization.
 type Member struct {
 	// ===== better-auth fields =====
-	coremodels.Base               // id, createdAt (updatedAt is a goauth extra)
-	OrganizationID  string        `json:"organizationId" gorm:"not null;index"         bun:"organization_id,notnull"`
-	UserID          string        `json:"userId"         gorm:"not null;index"         bun:"user_id,notnull"`
-	Role            OrgMemberRole `json:"role"           gorm:"not null;default:member" bun:"role,notnull,default:member"`
+	coremodels.Base // id, createdAt (updatedAt is a goauth extra)
+	// (OrganizationID, UserID) is unique: one membership per user and organization, so concurrent invitation
+	// accepts cannot both insert (the index name idx_member_org_user is kept from earlier releases).
+	OrganizationID string        `json:"organizationId" gorm:"not null;index;uniqueIndex:idx_member_org_user,priority:1" bun:"organization_id,notnull"`
+	UserID         string        `json:"userId"         gorm:"not null;index;uniqueIndex:idx_member_org_user,priority:2" bun:"user_id,notnull"`
+	Role           OrgMemberRole `json:"role"           gorm:"not null;default:member" bun:"role,notnull,default:member"`
 
 	// ===== goauth fields (not in better-auth) =====
 	Organization *Organization    `json:"organization,omitempty" gorm:"foreignKey:OrganizationID;constraint:OnDelete:CASCADE" bun:"rel:belongs-to,join:organization_id=id"`
@@ -141,4 +145,44 @@ type Pagination struct {
 	Offset  int    `json:"offset"`
 	SortBy  string `json:"sortBy"`  // column name
 	SortDir string `json:"sortDir"` // "asc" | "desc"
+}
+
+// OrgModels returns pointers to the organization plugin's GORM models, parents before children.
+func OrgModels() []any {
+	return []any{&Organization{}, &Member{}, &Invitation{}, &Team{}, &TeamMember{}, &OrganizationRole{}}
+}
+
+func init() {
+	naming.Register(coremodels.ModelOrganization, &Organization{})
+	naming.Register(coremodels.ModelMember, &Member{})
+	naming.Register(coremodels.ModelInvitation, &Invitation{})
+	naming.Register(coremodels.ModelTeam, &Team{})
+	naming.Register(coremodels.ModelTeamMember, &TeamMember{})
+	naming.Register(coremodels.ModelOrganizationRole, &OrganizationRole{})
+}
+
+// TableName implements schema.TablerWithNamer (see the naming package).
+func (Organization) TableName(n schema.Namer) string {
+	return naming.TableFor(n, coremodels.ModelOrganization)
+}
+
+// TableName implements schema.TablerWithNamer.
+func (Member) TableName(n schema.Namer) string { return naming.TableFor(n, coremodels.ModelMember) }
+
+// TableName implements schema.TablerWithNamer.
+func (Invitation) TableName(n schema.Namer) string {
+	return naming.TableFor(n, coremodels.ModelInvitation)
+}
+
+// TableName implements schema.TablerWithNamer.
+func (Team) TableName(n schema.Namer) string { return naming.TableFor(n, coremodels.ModelTeam) }
+
+// TableName implements schema.TablerWithNamer.
+func (TeamMember) TableName(n schema.Namer) string {
+	return naming.TableFor(n, coremodels.ModelTeamMember)
+}
+
+// TableName implements schema.TablerWithNamer.
+func (OrganizationRole) TableName(n schema.Namer) string {
+	return naming.TableFor(n, coremodels.ModelOrganizationRole)
 }
