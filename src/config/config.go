@@ -79,11 +79,21 @@ type VerificationOptions struct {
 }
 
 // RateLimitOptions mirrors better-auth's `rateLimit` options.
+//
+// Enabled stays false unless set; it is not switched on automatically for https BaseURLs or in production
+// (better-auth's default), because a bool can't tell "unset" from an explicit false and flipping it would
+// change existing deployments. Validate logs a warning once when it is off with an https BaseURL or a
+// production environment. The OTP, phone and two-factor flows bound guesses with their own attempt
+// counters regardless; enable the limiter in production for request-rate protection on top.
 type RateLimitOptions struct {
 	Enabled bool
 	Window  time.Duration
 	Max     int
 	Storage string
+	// FailOpen lets requests through when the rate-limit store (secondary storage) fails. The default
+	// (false) refuses them with 429, so a storage outage can't silently disable brute-force protection.
+	// Both log the error. goauth-only.
+	FailOpen bool
 }
 
 // GoAuthConfig holds top-level options better-auth doesn't have.

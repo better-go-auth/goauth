@@ -86,8 +86,9 @@ func (s *PhoneNumberService) findUserByPhone(ctx context.Context, phoneNumber st
 	return pluginkit.AcceptNotFound(s.kit.Repos.FindUserByPhoneNumber(ctx, phoneNumber))
 }
 
-// splitCode splits a stored "code:attempts" value. A value without attempts (written by sign-in's
-// requireVerification branch) reports hasAttempts=false, which skips the lockout check like better-auth.
+// splitCode splits a stored "code:attempts" value. A value without attempts (written by better-auth's
+// or an older goauth's sign-in requireVerification branch; goauth now stores "code:0" there) reports
+// hasAttempts=false, which skips the lockout check like better-auth.
 func splitCode(value string) (code string, attempts int, hasAttempts bool) {
 	code, rest, found := strings.Cut(value, ":")
 	if !found || rest == "" {
@@ -200,24 +201,7 @@ func (s *PhoneNumberService) SignIn(ctx context.Context, phoneNumber, password s
 	if user == nil {
 		return nil, ErrInvalidPhoneNumberOrPassword
 	}
-	// Step 3: requireVerification → send a fresh code instead of signing in an unverified number
-	if s.cfg.RequireVerification && !user.PhoneNumberVerified {
-		code, err := GenerateOTP(s.cfg.OTPLength)
-		if err != nil {
-			return nil, err
-		}
-		// better-auth stores this code without the ":attempts" suffix
-		if err := s.storeCode(ctx, phoneNumber, code); err != nil {
-			return nil, err
-		}
-		if s.cfg.SendOTP != nil {
-			if err := s.cfg.SendOTP(phoneconfig.OTPData{PhoneNumber: phoneNumber, Code: code}, s.request(ctx)); err != nil {
-				return nil, err
-			}
-		}
-		return nil, ErrPhoneNumberNotVerified
-	}
-	// Step 4: the credential account must exist and hold a password
+	// Step 3: the credential account must exist and hold a password
 	acc, err := pluginkit.AcceptNotFound(s.kit.Repos.FindAccountByUserAndProvider(ctx, user.ID, models.ProvCredential))
 	if err != nil {
 		return nil, err
@@ -228,10 +212,19 @@ func (s *PhoneNumberService) SignIn(ctx context.Context, phoneNumber, password s
 	if acc.Password == nil || *acc.Password == "" {
 		return nil, ErrUnexpected
 	}
-	// Step 5: check the password
+	// Step 4: check the password before anything else, so an unverified number gets no code (and no
+	// fresh attempt budget) from callers who don't know the password (N5)
 	ok, _, err := s.kit.Passwords.Verify(*acc.Password, password)
 	if err != nil || !ok {
 		return nil, ErrInvalidPhoneNumberOrPassword
+	}
+	// Step 5: requireVerification → send a code (reusing an unexpired one) instead of signing in an
+	// unverified number
+	if s.cfg.RequireVerification && !user.PhoneNumberVerified {
+		if err := s.sendSignInCode(ctx, phoneNumber); err != nil {
+			return nil, err
+		}
+		return nil, ErrPhoneNumberNotVerified
 	}
 	// Step 6: create the session (rememberMe=false → session cookie without Max-Age)
 	dontRemember := rememberMe != nil && !*rememberMe
@@ -243,6 +236,39 @@ func (s *PhoneNumberService) SignIn(ctx context.Context, phoneNumber, password s
 		return nil, err
 	}
 	return &SignInResult{Session: sw, DontRemember: dontRemember}, nil
+}
+
+// sendSignInCode delivers the verification code of sign-in's requireVerification branch. An unexpired
+// code with attempts left is sent again unchanged (expiry and attempt counter kept), so repeated sign-in
+// calls can't reset the counter; otherwise a fresh code is stored as "code:0" so /phone-number/verify
+// enforces AllowedAttempts on it (better-auth stores a bare code here, which skipped the lockout: N5).
+func (s *PhoneNumberService) sendSignInCode(ctx context.Context, phoneNumber string) error {
+	// Step 1: reuse the current code while it is live and not locked out
+	code := ""
+	existing, err := pluginkit.AcceptNotFound(s.kit.Repos.FindVerificationValue(ctx, phoneNumber))
+	if err != nil {
+		return err
+	}
+	if existing != nil && existing.ExpiresAt.After(s.now()) {
+		stored, attempts, hasAttempts := splitCode(existing.Value)
+		if hasAttempts && attempts < s.cfg.AllowedAttempts && stored != "" {
+			code = stored
+		}
+	}
+	// Step 2: otherwise store a fresh code with a zero attempt counter
+	if code == "" {
+		if code, err = GenerateOTP(s.cfg.OTPLength); err != nil {
+			return err
+		}
+		if err := s.storeCode(ctx, phoneNumber, code+":0"); err != nil {
+			return err
+		}
+	}
+	// Step 3: deliver it
+	if s.cfg.SendOTP != nil {
+		return s.cfg.SendOTP(phoneconfig.OTPData{PhoneNumber: phoneNumber, Code: code}, s.request(ctx))
+	}
+	return nil
 }
 
 // ─── Verify ──────────────────────────────────────────────────────────────────
@@ -458,8 +484,10 @@ func (s *PhoneNumberService) RequestPasswordReset(ctx context.Context, phoneNumb
 // ResetPassword mirrors POST /phone-number/reset-password.
 func (s *PhoneNumberService) ResetPassword(ctx context.Context, phoneNumber, otp, newPassword string) error {
 	identifier := PasswordResetIdentifier(phoneNumber)
-	// Step 1: check the reset code with the attempt counter
-	if _, err := s.checkCode(ctx, identifier, otp); err != nil {
+	// Step 1: check the reset code with the attempt counter (not consumed yet, so a too-short password
+	// can be retried with the same code, and the error order stays better-auth's)
+	v, err := s.checkCode(ctx, identifier, otp)
+	if err != nil {
 		return err
 	}
 	// Step 2: the number must belong to a user
@@ -485,7 +513,17 @@ func (s *PhoneNumberService) ResetPassword(ctx context.Context, phoneNumber, otp
 	if len(newPassword) > maxLen {
 		return autherr.ErrPasswordTooLong
 	}
-	// Step 4: hash and store the password, creating the credential account when the user had none
+	// Step 4: consume the code atomically before the password changes: of several concurrent requests with
+	// the same code only the one that deletes the row continues (HIGH-06). A failure below leaves the code
+	// consumed; the user requests a new one.
+	deleted, err := s.kit.Repos.DeleteVerificationIfValue(ctx, v.ID, v.Value)
+	if err != nil {
+		return err
+	}
+	if !deleted {
+		return ErrInvalidOTP
+	}
+	// Step 5: hash and store the password, creating the credential account when the user had none
 	hash, err := s.kit.Passwords.Hash(newPassword)
 	if err != nil {
 		return err
@@ -509,10 +547,6 @@ func (s *PhoneNumberService) ResetPassword(ctx context.Context, phoneNumber, otp
 		return err
 	})
 	if err != nil {
-		return err
-	}
-	// Step 5: the code is single use
-	if err := s.kit.Repos.DeleteVerificationByIdentifier(ctx, identifier); err != nil {
 		return err
 	}
 	// Step 6: EmailAndPassword.OnPasswordReset callback

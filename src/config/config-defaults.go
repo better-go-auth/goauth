@@ -111,6 +111,9 @@ func (opts *AuthConfig) SetDefaults() {
 // devSecretWarning logs the development-secret warning once per process instead of once per setup.
 var devSecretWarning sync.Once
 
+// rateLimitWarning logs the "rate limiting is off" warning once per process.
+var rateLimitWarning sync.Once
+
 // Validate verifies that required options are present and valid.
 func (opts *AuthConfig) Validate() error {
 	// 1. Validate BaseURL (required in Better Auth; checked here or from environment)
@@ -142,6 +145,13 @@ func (opts *AuthConfig) Validate() error {
 	}
 	if len(opts.Secret) < MinSecretLength {
 		slog.Warn("goauth: Secret is shorter than recommended", "min", MinSecretLength, "len", len(opts.Secret))
+	}
+	// an https deployment (or GO_ENV/NODE_ENV=production) without the rate limiter only has the per-code
+	// attempt counters against brute force; the limiter is not switched on silently (see RateLimitOptions)
+	if !opts.RateLimit.Enabled && (u.Scheme == "https" || IsProduction()) {
+		rateLimitWarning.Do(func() {
+			slog.Warn("goauth: RateLimit.Enabled is false; enable it in production (better-auth enables it there by default)")
+		})
 	}
 
 	// 4. Validate the ID format

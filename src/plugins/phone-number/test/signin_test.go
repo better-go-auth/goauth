@@ -129,18 +129,30 @@ func TestSignInRequireVerification(t *testing.T) {
 	// Step 1: unverified number → 401 PHONE_NUMBER_NOT_VERIFIED and an SMS code
 	expectError(t, signIn(h, t, phone, "password123"), http.StatusUnauthorized, "PHONE_NUMBER_NOT_VERIFIED")
 	code := h.sms.code(t, phone)
-	// better-auth stores this code without the ":attempts" suffix
-	if v := h.verification(t, phone); v == nil || v.Value != code {
-		t.Fatalf("stored value = %+v, want %q", v, code)
+	// Phase 4.2 (N5): the code is stored as "code:0" so verify enforces AllowedAttempts
+	// (better-auth stores a bare code here, which skipped the lockout)
+	if v := h.verification(t, phone); v == nil || v.Value != code+":0" {
+		t.Fatalf("stored value = %+v, want %q", v, code+":0")
 	}
-	// the check happens before the password check
-	expectError(t, signIn(h, t, phone, "wrong"), http.StatusUnauthorized, "PHONE_NUMBER_NOT_VERIFIED")
-	code = h.sms.code(t, phone)
+	// Phase 4.2 (N5): the password is checked first, so a wrong password gets no code
+	// (better-auth answered PHONE_NUMBER_NOT_VERIFIED and sent a fresh code)
+	expectError(t, signIn(h, t, phone, "wrong"), http.StatusUnauthorized, "INVALID_PHONE_NUMBER_OR_PASSWORD")
+	if got := h.sms.code(t, phone); got != code {
+		t.Fatalf("wrong password re-issued the code: %q -> %q", code, got)
+	}
 
-	// Step 2: a wrong code still counts attempts from the suffix-less value
+	// Step 2: a wrong code counts an attempt
 	expectError(t, h.Post(t, "/api/auth/phone-number/verify", map[string]any{"phoneNumber": phone, "code": "x", "disableSession": true}), http.StatusBadRequest, "INVALID_OTP")
 	if v := h.verification(t, phone); v == nil || v.Value != code+":1" {
 		t.Fatalf("value after wrong code = %+v", v)
+	}
+	// Step 2b: another sign-in resends the same unexpired code without resetting the counter
+	expectError(t, signIn(h, t, phone, "password123"), http.StatusUnauthorized, "PHONE_NUMBER_NOT_VERIFIED")
+	if got := h.sms.code(t, phone); got != code {
+		t.Fatalf("sign-in rotated a live code: %q -> %q", code, got)
+	}
+	if v := h.verification(t, phone); v == nil || v.Value != code+":1" {
+		t.Fatalf("value after repeated sign-in = %+v (counter must not reset)", v)
 	}
 	// Step 3: verifying the number unlocks password sign-in
 	expectOK(t, h.Post(t, "/api/auth/phone-number/verify", map[string]any{"phoneNumber": phone, "code": code, "disableSession": true}))

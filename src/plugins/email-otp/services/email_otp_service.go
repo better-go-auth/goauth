@@ -8,13 +8,11 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/better-go-auth/goauth/src/app/repository/repo_interfaces"
@@ -30,6 +28,8 @@ import (
 	"github.com/better-go-auth/goauth/src/plugins"
 	emailotpconfig "github.com/better-go-auth/goauth/src/plugins/email-otp/config"
 	"github.com/better-go-auth/goauth/src/providers/authcrypto"
+	"github.com/better-go-auth/goauth/src/providers/idgen"
+	"github.com/better-go-auth/goauth/src/providers/ratelimit"
 	sec_storage "github.com/better-go-auth/goauth/src/providers/sec-storage"
 )
 
@@ -52,11 +52,6 @@ var (
 	ErrChangeEmailDisabled    = autherr.ErrChangeEmailDisabled
 )
 
-type rlBucket struct {
-	Count     int       `json:"count"`
-	ExpiresAt time.Time `json:"expiresAt"`
-}
-
 type EmailOTPService struct {
 	config     emailotpconfig.EmailOTPConfig
 	rootConfig config.AuthConfig
@@ -67,8 +62,9 @@ type EmailOTPService struct {
 	secStorage sec_storage.SecondaryStorage
 	hooks      plugins.HookRegistry
 
-	rlMu      sync.Mutex
-	rlBuckets map[string]rlBucket
+	// limiter is the shared fixed-window limiter (per-key / atomic, pruned, fail-closed by default); it is
+	// rebuilt when secondary storage is configured
+	limiter *ratelimit.Limiter
 }
 
 func NewEmailOTPService(
@@ -105,13 +101,14 @@ func NewEmailOTPService(
 		sessionMgr: sessionMgr,
 		passwords:  passwords,
 		txMgr:      txMgr,
-		rlBuckets:  make(map[string]rlBucket),
+		limiter:    ratelimit.New(nil).WithFailOpen(rootCfg.RateLimit.FailOpen),
 	}
 }
 
 // SetSecondaryStorage configures secondary storage used for distributed rate limiting.
 func (s *EmailOTPService) SetSecondaryStorage(storage sec_storage.SecondaryStorage) {
 	s.secStorage = storage
+	s.limiter = ratelimit.New(storage).WithFailOpen(s.rootConfig.RateLimit.FailOpen)
 }
 
 // SetHooks lets OTP sign-up run the BeforeUserCreate / AfterUserCreate lifecycle hooks like core sign-up.
@@ -134,15 +131,10 @@ func (s *EmailOTPService) changeEmailIdentifier(currentEmail, newEmail string) s
 	return s.otpIdentifier(emailotpconfig.OTPTypeChangeEmail, strings.ToLower(strings.TrimSpace(currentEmail))+"-"+strings.ToLower(strings.TrimSpace(newEmail)))
 }
 
+// generateNumericCode returns length uniformly random digits. idgen.RandomStringFrom uses rejection
+// sampling, so every digit is equally likely (the old byte%10 favoured 0-5).
 func (s *EmailOTPService) generateNumericCode(length int) (string, error) {
-	bytes := make([]byte, length)
-	if _, err := rand.Read(bytes); err != nil {
-		return "", err
-	}
-	for i := 0; i < length; i++ {
-		bytes[i] = '0' + (bytes[i] % 10)
-	}
-	return string(bytes), nil
+	return idgen.RandomStringFrom(length, "0123456789"), nil
 }
 
 // validEmail delegates to util.ValidEmail, the shared bare-address check.
@@ -488,46 +480,14 @@ func (s *EmailOTPService) CheckRateLimit(ctx context.Context, endpointPath, clie
 		clientKey = "global"
 	}
 	key := fmt.Sprintf("email-otp:rl:%s:%s", endpointPath, clientKey)
-	now := time.Now().UTC()
 
-	s.rlMu.Lock()
-	defer s.rlMu.Unlock()
-
-	// Step 2: Check SecondaryStorage if available, otherwise fall back to in-memory buckets
-	if s.secStorage != nil {
-		var bucket rlBucket
-		if raw, exists, err := s.secStorage.Get(ctx, key); err == nil && exists {
-			switch v := raw.(type) {
-			case string:
-				_ = json.Unmarshal([]byte(v), &bucket)
-			case []byte:
-				_ = json.Unmarshal(v, &bucket)
-			}
-		}
-		if bucket.ExpiresAt.IsZero() || now.After(bucket.ExpiresAt) {
-			bucket = rlBucket{Count: 1, ExpiresAt: now.Add(window)}
-		} else {
-			if bucket.Count >= max {
-				return ErrRateLimitExceeded
-			}
-			bucket.Count++
-		}
-		if b, err := json.Marshal(bucket); err == nil {
-			_ = s.secStorage.Set(ctx, key, string(b), time.Until(bucket.ExpiresAt))
-		}
-		return nil
-	}
-
-	bucket, ok := s.rlBuckets[key]
-	if !ok || now.After(bucket.ExpiresAt) {
-		s.rlBuckets[key] = rlBucket{Count: 1, ExpiresAt: now.Add(window)}
-		return nil
-	}
-	if bucket.Count >= max {
+	// Step 2: count the request with the shared limiter: secondary storage when available (an atomic
+	// update for memory/Redis, per-key locking otherwise), else in-memory buckets that are pruned. There is
+	// no plugin-wide lock around store I/O any more, and a store error refuses the request unless
+	// RateLimit.FailOpen is set (C6, N9).
+	if ok, _ := s.limiter.Allow(ctx, key, ratelimit.Rule{Window: window, Max: max}); !ok {
 		return ErrRateLimitExceeded
 	}
-	bucket.Count++
-	s.rlBuckets[key] = bucket
 	return nil
 }
 
@@ -646,12 +606,14 @@ func (s *EmailOTPService) VerifyEmail(ctx context.Context, email, otp string, me
 	}
 	identifier := s.otpIdentifier(emailotpconfig.OTPTypeEmailVerification, email)
 
-	// Step 2: Validate OTP with attempt tracking (do not consume until user update succeeds, or verify first)
-	if err := s.verifyOTPAttempt(ctx, identifier, otp, false); err != nil {
+	// Step 2: Validate OTP with attempt tracking and consume it atomically before any state change, so
+	// concurrent requests with the same code cannot both pass (HIGH-06). Like better-auth, the code stays
+	// consumed when a later step fails (unknown user, vetoing hook, DB error): the user requests a new one.
+	if err := s.verifyOTPAttempt(ctx, identifier, otp, true); err != nil {
 		return nil, nil, err
 	}
 
-	// Step 3: Mark user email as verified in transaction and consume OTP
+	// Step 3: Mark user email as verified in transaction
 	var updatedUser *models.User
 	err := s.withTx(ctx, func(txCtx context.Context) error {
 		user, err := s.repos.FindUserByEmail(txCtx, strings.ToLower(email))
@@ -672,8 +634,7 @@ func (s *EmailOTPService) VerifyEmail(ctx context.Context, email, otp string, me
 			return autherr.ErrFailedToUpdateUser
 		}
 		updatedUser = updated
-		// Step 4: Consume OTP upon successful verification
-		_ = s.repos.DeleteVerificationByIdentifier(txCtx, identifier)
+		// Step 4: the OTP was already consumed in Step 2
 		return nil
 	})
 	if err != nil {
@@ -713,8 +674,9 @@ func (s *EmailOTPService) SignInWithProfile(ctx context.Context, email, otp, nam
 	}
 	identifier := s.otpIdentifier(emailotpconfig.OTPTypeSignIn, email)
 
-	// Step 2: Validate OTP with attempt tracking
-	if err := s.verifyOTPAttempt(ctx, identifier, otp, false); err != nil {
+	// Step 2: Validate OTP with attempt tracking and consume it atomically, so one code yields one session
+	// even under concurrent requests (HIGH-06); a later failure (ban, hook veto) leaves it consumed
+	if err := s.verifyOTPAttempt(ctx, identifier, otp, true); err != nil {
 		return nil, err
 	}
 
@@ -778,8 +740,7 @@ func (s *EmailOTPService) SignInWithProfile(ctx context.Context, email, otp, nam
 		if updated, uErr := s.repos.UpdateUser(txCtx, user.ID, updates); uErr == nil && updated != nil {
 			user = updated
 		}
-		// Step 4: Consume OTP upon successful verification
-		_ = s.repos.DeleteVerificationByIdentifier(txCtx, identifier)
+		// Step 4: the OTP was already consumed in Step 2
 		return nil
 	})
 	if err != nil {
@@ -827,18 +788,20 @@ func (s *EmailOTPService) ResetPassword(ctx context.Context, email, otp, newPass
 		return ErrPasswordTooLong
 	}
 
+	// Step 2: Validate OTP with attempt tracking and consume it atomically before the password changes, so
+	// one code resets the password once (HIGH-06); a failure below leaves it consumed (request a new code)
+	identifier := s.otpIdentifier(emailotpconfig.OTPTypeForgetPassword, email)
+	if err := s.verifyOTPAttempt(ctx, identifier, otp, true); err != nil {
+		return err
+	}
+
+	// Step 2b: Hash only after the OTP was accepted, so wrong guesses don't cost a password hash (C11b)
 	hash, err := s.passwords.Hash(newPassword)
 	if err != nil {
 		return err
 	}
 
-	// Step 2: Validate OTP with attempt tracking
-	identifier := s.otpIdentifier(emailotpconfig.OTPTypeForgetPassword, email)
-	if err := s.verifyOTPAttempt(ctx, identifier, otp, false); err != nil {
-		return err
-	}
-
-	// Step 3: Update user credential account with new password and consume OTP
+	// Step 3: Update user credential account with new password
 	var userID string
 	err = s.withTx(ctx, func(txCtx context.Context) error {
 		user, err := s.repos.FindUserByEmail(txCtx, strings.ToLower(email))
@@ -867,8 +830,7 @@ func (s *EmailOTPService) ResetPassword(ctx context.Context, email, otp, newPass
 				return err
 			}
 		}
-		// Step 4: Consume OTP upon successful verification
-		_ = s.repos.DeleteVerificationByIdentifier(txCtx, identifier)
+		// Step 4: the OTP was already consumed in Step 2
 		return nil
 	})
 	if err != nil {

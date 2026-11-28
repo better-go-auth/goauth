@@ -98,7 +98,7 @@ func New(ictx *plugins.InitContext) (*Kit, error) {
 		Passwords:  authcrypto.NewPasswords(ictx.Config),
 		Store:      ictx.SecondaryStorage,
 		DB:         ictx.DB,
-		Limiter:    ratelimit.New(ictx.SecondaryStorage),
+		Limiter:    ratelimit.New(ictx.SecondaryStorage).WithFailOpen(ictx.Config.RateLimit.FailOpen),
 		generateID: ictx.GenerateID,
 	}, nil
 }

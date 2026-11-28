@@ -10,16 +10,20 @@ package helpers
 //   - a fake OAuth provider (wrapping social/socialtest) wired into the social plugin.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	bettergoauth "github.com/better-go-auth/goauth"
+	"github.com/better-go-auth/goauth/src/app/repository/gormauth"
+	"github.com/better-go-auth/goauth/src/app/repository/repo_interfaces"
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/models"
 	plugin "github.com/better-go-auth/goauth/src/plugins"
@@ -36,6 +40,7 @@ import (
 	"github.com/better-go-auth/goauth/src/plugins/social/socialtest"
 	twofactor "github.com/better-go-auth/goauth/src/plugins/two-factor"
 	tfconfig "github.com/better-go-auth/goauth/src/plugins/two-factor/config"
+	tfrepo "github.com/better-go-auth/goauth/src/plugins/two-factor/repository"
 	tfservices "github.com/better-go-auth/goauth/src/plugins/two-factor/services"
 	"github.com/better-go-auth/goauth/src/providers/idgen"
 	sec_storage "github.com/better-go-auth/goauth/src/providers/sec-storage"
@@ -77,6 +82,8 @@ type SecurityEnvOptions struct {
 	Storage SessionStorageMode
 	// TwoFactor, when non-nil, registers the two-factor plugin with this config.
 	TwoFactor *tfconfig.Config
+	// TwoFactorRepo, when set, wraps the two-factor plugin's GORM repository (e.g. to inject failures).
+	TwoFactorRepo func(tfrepo.ITwoFactorRepo) tfrepo.ITwoFactorRepo
 	// Org, when non-nil, registers the org plugin (and the bearer plugin) with this config.
 	Org *orgconfig.OrgConfig
 	// OrgRepos, when set, wraps the org plugin's GORM repositories (e.g. to inject failures).
@@ -90,6 +97,8 @@ type SecurityEnvOptions struct {
 	AdminOptions []admin.Option
 	// Plugins are extra plugins.
 	Plugins []plugin.Plugin
+	// Repos, when set, wraps the core GORM repositories (e.g. with a VerificationReadBarrier).
+	Repos func(repo_interfaces.IAuthRepos) repo_interfaces.IAuthRepos
 	// Config mutates the core AuthConfig after the storage layout is applied.
 	Config func(*config.AuthConfig)
 }
@@ -137,7 +146,11 @@ func NewSecurityEnv(t testing.TB, opts SecurityEnvOptions) *SecurityEnv {
 
 	// Step 3: optional plugins
 	if opts.TwoFactor != nil {
-		env.TwoFactorPlugin = twofactor.New(*opts.TwoFactor)
+		var tfOpts []twofactor.Option
+		if opts.TwoFactorRepo != nil {
+			tfOpts = append(tfOpts, twofactor.WithRepo(opts.TwoFactorRepo(tfrepo.NewGormRepo(db))))
+		}
+		env.TwoFactorPlugin = twofactor.New(*opts.TwoFactor, tfOpts...)
 		srvOpts = append(srvOpts, compattest.WithPlugin(env.TwoFactorPlugin))
 	}
 	if opts.Org != nil {
@@ -169,6 +182,10 @@ func NewSecurityEnv(t testing.TB, opts SecurityEnvOptions) *SecurityEnv {
 	}
 	for _, p := range opts.Plugins {
 		srvOpts = append(srvOpts, compattest.WithPlugin(p))
+	}
+	if opts.Repos != nil {
+		repos := opts.Repos(gormauth.NewAuthRepos(db))
+		srvOpts = append(srvOpts, compattest.Option(func(o *bettergoauth.GoAuthOptions) { o.Repositories = repos }))
 	}
 
 	// Step 4: core config (base URL, trusted origins, storage flags, then the caller's mutation)
@@ -221,6 +238,71 @@ func newSQLiteDB(t testing.TB) *gorm.DB {
 		sqlDB.SetMaxOpenConns(1)
 	}
 	return db
+}
+
+// RunConcurrently starts n goroutines that all wait on one barrier and then call fn(i) at the same time;
+// it returns when every call has finished. fn should record results and leave the assertions to the caller.
+func RunConcurrently(n int, fn func(i int)) {
+	var ready, done sync.WaitGroup
+	start := make(chan struct{})
+	ready.Add(n)
+	done.Add(n)
+	for i := 0; i < n; i++ {
+		go func(i int) {
+			defer done.Done()
+			// Step 1: report ready and wait for the barrier
+			ready.Done()
+			<-start
+			// Step 2: run together
+			fn(i)
+		}(i)
+	}
+	ready.Wait()
+	close(start)
+	done.Wait()
+}
+
+// VerificationReadBarrier wraps the core repositories so that the first N FindVerificationValue calls for
+// one identifier wait for each other (up to 5s) before reading. Concurrent requests then all read the same
+// verification row before any of them acts on it, which makes check-then-consume races deterministic.
+type VerificationReadBarrier struct {
+	repo_interfaces.IAuthRepos
+
+	mu         sync.Mutex
+	identifier string
+	n, arrived int
+	release    chan struct{}
+}
+
+// Arm makes the next n reads of identifier meet at the barrier.
+func (b *VerificationReadBarrier) Arm(identifier string, n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.identifier, b.n, b.arrived, b.release = identifier, n, 0, make(chan struct{})
+}
+
+// FindVerificationValue waits at the barrier (when armed for identifier) and then reads.
+func (b *VerificationReadBarrier) FindVerificationValue(ctx context.Context, identifier string) (*models.Verification, error) {
+	// Step 1: count this arrival; the last one releases everybody
+	b.mu.Lock()
+	var wait chan struct{}
+	if b.release != nil && identifier == b.identifier && b.arrived < b.n {
+		b.arrived++
+		wait = b.release
+		if b.arrived == b.n {
+			close(b.release)
+		}
+	}
+	b.mu.Unlock()
+	// Step 2: wait for the others (bounded, so a request that never comes can't hang the test)
+	if wait != nil {
+		select {
+		case <-wait:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	// Step 3: the real read
+	return b.IAuthRepos.FindVerificationValue(ctx, identifier)
 }
 
 // UniqueEmail returns label-<random>@example.com.

@@ -81,23 +81,23 @@ All of these are "a revoked session keeps working" bugs, so fix them together an
   - Fire `TriggerActiveOrgChanged` only after a successful update (N14).
 
 ## Phase 4: OTP, 2FA and brute-force protection (2 days)
-- [ ] **4.1** (A HIGH-06 / C3) Email-OTP `VerifyEmail`, `SignInWithProfile`, `ResetPassword` and `ChangeEmail`: call `verifyOTPAttempt(..., consumeOnSuccess=true)` and remove the later `DeleteVerificationByIdentifier`. Apply the same change to phone-number `ResetPassword` using `DeleteVerificationIfValue`.
-- [ ] **4.2** (N5) Phone-number `SignIn`:
+- [x] **4.1** (A HIGH-06 / C3) Email-OTP `VerifyEmail`, `SignInWithProfile`, `ResetPassword` and `ChangeEmail`: call `verifyOTPAttempt(..., consumeOnSuccess=true)` and remove the later `DeleteVerificationByIdentifier`. Apply the same change to phone-number `ResetPassword` using `DeleteVerificationIfValue`.
+- [x] **4.2** (N5) Phone-number `SignIn`:
   - Verify the password before issuing a code.
   - Store the code as `code:0`.
   - Don't re-issue while an unexpired code exists (reuse it, as email-otp does).
-- [ ] **4.3** (A HIGH-07.1, C8) Add an attempt counter to the `2fa-<id>` pending row: increment it on a wrong TOTP or backup code, and delete the row at `AllowedAttempts`. Store the last accepted TOTP counter so the same code can't be replayed.
-- [ ] **4.4** (C2, N20) Two-factor `Enable`:
+- [x] **4.3** (A HIGH-07.1, C8) Add an attempt counter to the `2fa-<id>` pending row: increment it on a wrong TOTP or backup code, and delete the row at `AllowedAttempts`. Store the last accepted TOTP counter so the same code can't be replayed.
+- [x] **4.4** (C2, N20) Two-factor `Enable`:
   - Write the secret row first.
   - Flip `TwoFactorEnabled` in the same transaction, and only after the write succeeds.
   - Never carry `Verified=true` over to a new secret.
   - On `Disable`, delete all `trust-device-*` rows for the user (A HIGH-07.3).
-- [ ] **4.5** (N9, C6) Rate limiting:
+- [x] **4.5** (N9, C6) Rate limiting:
   - Make the global and email-OTP limiters use per-key locking or an atomic store `Update`/`INCR`.
   - Fail closed (or log at error level) on store errors.
   - Prune expired in-memory buckets on a timer.
-  - Decide on, and document, defaulting `RateLimit.Enabled` to true when `BaseURL` is https.
-- [ ] **4.6** Move email-OTP `ResetPassword` hashing after OTP verification (C11b), and use rejection sampling in `generateNumericCode` (A Low).
+  - Decide on, and document, defaulting `RateLimit.Enabled` to true when `BaseURL` is https. (Decided: not defaulted; `Validate` logs a warning instead. See the checklist's Known limitations.)
+- [x] **4.6** Move email-OTP `ResetPassword` hashing after OTP verification (C11b), and use rejection sampling in `generateNumericCode` (A Low).
 
 ## Phase 5: Admin, OAuth and adapters (2–3 days)
 - [ ] **5.1** (A HIGH-01) Admin `UpdateUser`: map an explicit allowlist from JSON keys to fields in the service. Reject unknown keys. Revoke or refresh sessions when role or ban changes.

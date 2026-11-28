@@ -186,6 +186,145 @@ func strPtr(v string) *string { return &v }
 // maxOTPCASRetries bounds how often an OTP check is retried after losing a compare-and-swap race.
 const maxOTPCASRetries = 10
 
+// ─── Brute-force and replay state (goauth-only verification rows) ────────────
+//
+// Both live in their own verification rows instead of changing the value of better-auth's rows, so a
+// TypeScript better-auth server sharing the database keeps reading "2fa-<id>" (value = user id) and
+// "trust-device-<id>" unchanged and simply ignores these identifiers.
+
+// The identifiers start with "goauth-" rather than better-auth's "2fa-" so nothing that scans better-auth's
+// prefixes picks them up.
+
+// challengeAttemptsIdentifier is the row counting wrong codes of the pending sign-in "2fa-<id>"
+// (value = decimal count, same expiry as the challenge).
+func challengeAttemptsIdentifier(challenge string) string { return "goauth-2fa-attempts-" + challenge }
+
+// totpStepIdentifier is the row holding the newest TOTP time step accepted for userID (decimal HOTP
+// counter); a code of that step or an older one is refused (replay protection).
+func totpStepIdentifier(userID string) string { return "goauth-totp-step-" + userID }
+
+// totpStepTTL keeps the replay row around for the life of the secret (it is rewritten on every accepted
+// code, reset by enable and deleted by disable); a missing row is recreated on the next accepted code.
+const totpStepTTL = 10 * 365 * 24 * time.Hour
+
+// trustDevicePrefix is the identifier prefix of trusted-device rows (value = user id).
+const trustDevicePrefix = "trust-device-"
+
+// countFailedAttempt records one wrong code against a pending sign-in and revokes the challenge once
+// ChallengeAllowedAttempts is reached (A HIGH-07.1, C8). Signed-in verifications are not counted: the
+// caller already holds a session. When the counter can't be read or written the challenge is revoked
+// (fail closed), so a store error can't grant unlimited guesses.
+func (s *Service) countFailedAttempt(ctx context.Context, p *pending) {
+	if p == nil || !p.isSignIn() {
+		return
+	}
+	id := challengeAttemptsIdentifier(p.identifier)
+	allowed := s.cfg.ChallengeAllowedAttempts
+	for try := 0; try < maxOTPCASRetries; try++ {
+		// Step 1: current count
+		rec, err := s.findVerification(ctx, id)
+		if err != nil {
+			slog.Error("two-factor: read challenge attempts; revoking the challenge", "error", err)
+			s.revokeChallenge(ctx, p.identifier)
+			return
+		}
+		// Step 2: no counter row (a challenge created by better-auth or an older goauth) → start one at 1
+		if rec == nil {
+			if allowed <= 1 {
+				s.revokeChallenge(ctx, p.identifier)
+				return
+			}
+			if _, err := s.kit.Repos.UpsertVerificationValue(ctx, &models.Verification{
+				Base:       models.Base{ID: s.kit.NewID()},
+				Identifier: id,
+				Value:      "1",
+				UserID:     p.user.ID,
+				ExpiresAt:  s.now().Add(s.cfg.TwoFactorCookieMaxAge).UTC(),
+			}); err != nil {
+				slog.Error("two-factor: store challenge attempts; revoking the challenge", "error", err)
+				s.revokeChallenge(ctx, p.identifier)
+			}
+			return
+		}
+		// Step 3: the limit is reached → revoke the pending sign-in
+		n, _ := strconv.Atoi(rec.Value)
+		if n+1 >= allowed {
+			s.revokeChallenge(ctx, p.identifier)
+			return
+		}
+		// Step 4: count the attempt with a compare-and-swap; retry when a concurrent request counted first
+		swapped, err := s.kit.Repos.UpdateVerificationValue(ctx, rec.ID, rec.Value, strconv.Itoa(n+1))
+		if err != nil {
+			slog.Error("two-factor: count challenge attempt; revoking the challenge", "error", err)
+			s.revokeChallenge(ctx, p.identifier)
+			return
+		}
+		if swapped {
+			return
+		}
+	}
+	// Step 5: too much contention on one challenge: fail closed
+	s.revokeChallenge(ctx, p.identifier)
+}
+
+// revokeChallenge deletes a pending sign-in with its attempt counter and pending OTP, so its two_factor
+// cookie stops working.
+func (s *Service) revokeChallenge(ctx context.Context, identifier string) {
+	for _, id := range []string{identifier, challengeAttemptsIdentifier(identifier), otpIdentifier(identifier)} {
+		if err := s.kit.Repos.DeleteVerificationByIdentifier(ctx, id); err != nil {
+			slog.Error("two-factor: revoke challenge", "identifier", id, "error", err)
+		}
+	}
+}
+
+// acceptTOTPStep records step as the newest accepted TOTP time step of userID. It reports false when that
+// step (or a newer one) was already accepted, i.e. the code is a replay. Concurrent requests with the same
+// code race on a compare-and-swap, so only one of them wins.
+func (s *Service) acceptTOTPStep(ctx context.Context, userID string, step uint64) (bool, error) {
+	id := totpStepIdentifier(userID)
+	value := strconv.FormatUint(step, 10)
+	for try := 0; try < maxOTPCASRetries; try++ {
+		// Step 1: the newest accepted step
+		rec, err := s.findVerification(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		// Step 2: no row yet (secret enabled before replay protection existed) → create it
+		if rec == nil {
+			if err := s.storeTOTPStep(ctx, userID, value); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+		// Step 3: the same or an older step was already used
+		last, perr := strconv.ParseUint(rec.Value, 10, 64)
+		if perr == nil && step <= last {
+			return false, nil
+		}
+		// Step 4: move the marker forward; retry when a concurrent request moved it first
+		swapped, err := s.kit.Repos.UpdateVerificationValue(ctx, rec.ID, rec.Value, value)
+		if err != nil {
+			return false, err
+		}
+		if swapped {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// storeTOTPStep (re)writes the replay row of userID.
+func (s *Service) storeTOTPStep(ctx context.Context, userID, value string) error {
+	_, err := s.kit.Repos.UpsertVerificationValue(ctx, &models.Verification{
+		Base:       models.Base{ID: s.kit.NewID()},
+		Identifier: totpStepIdentifier(userID),
+		Value:      value,
+		UserID:     userID,
+		ExpiresAt:  s.now().Add(totpStepTTL).UTC(),
+	})
+	return err
+}
+
 // ─── Sign-in interception ────────────────────────────────────────────────────
 
 // AfterSignIn is better-auth's two-factor after-hook on /sign-in/email, /sign-in/username and
@@ -238,6 +377,17 @@ func (s *Service) AfterSignIn(ctx context.Context, ev plugins.SignInEvent) (*plu
 		Base:       models.Base{ID: s.kit.NewID()},
 		Identifier: identifier,
 		Value:      userID,
+		UserID:     userID,
+		ExpiresAt:  s.now().Add(s.cfg.TwoFactorCookieMaxAge).UTC(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	// Step 4b: attempt counter of this challenge (a separate goauth-only row, see countFailedAttempt)
+	_, err = s.kit.Repos.UpsertVerificationValue(ctx, &models.Verification{
+		Base:       models.Base{ID: s.kit.NewID()},
+		Identifier: challengeAttemptsIdentifier(identifier),
+		Value:      "0",
 		UserID:     userID,
 		ExpiresAt:  s.now().Add(s.cfg.TwoFactorCookieMaxAge).UTC(),
 	})
@@ -331,6 +481,8 @@ func (s *Service) valid(ctx context.Context, p *pending, trustDevice bool) (*Res
 	if consumed == nil {
 		return nil, ErrInvalidTwoFactorCookie
 	}
+	// Step 2b: the challenge's attempt counter is no longer needed
+	_ = s.kit.Repos.DeleteVerificationByIdentifier(ctx, challengeAttemptsIdentifier(p.identifier))
 	// Step 3: create the session (rememberMe=false is carried by the dont_remember cookie)
 	sw, err := s.kit.CreateSession(ctx, p.userModel, p.dontRemember)
 	if err != nil {
@@ -374,33 +526,50 @@ func (s *Service) Enable(ctx context.Context, current *dtos.SessionWithUser, in 
 		return nil, err
 	}
 	res := &Result{}
-	// Step 3: skipVerificationOnEnable turns 2FA on right away and refreshes the session cookie
-	if s.cfg.SkipVerificationOnEnable {
-		_, _, ck, err := s.replaceSession(ctx, current, true)
-		if err != nil {
-			return nil, err
-		}
-		res.Cookies = ck
-	}
-	// Step 4: replace the user's row; an already verified setup stays verified
-	existing, err := s.repo.FindByUserID(ctx, user.ID)
-	if err != nil {
-		return nil, err
-	}
+	// Step 3: replace the user's row and, with skipVerificationOnEnable, turn 2FA on in the same
+	// transaction. The secret is written first and TwoFactorEnabled flips only after that write succeeded,
+	// so a failed write can't leave 2FA on without a secret (C2). The new secret is never marked verified
+	// because an older one was (N20): it is verified by the next verify-totp, or right away with
+	// skipVerificationOnEnable. A user who already had 2FA on keeps it on; until the new secret is verified
+	// TOTP is not offered at sign-in, and the backup codes returned here (and OTP, if configured) still work.
+	var enabledUser *models.User
 	err = s.kit.InTx(ctx, func(ctx context.Context) error {
 		if err := s.repo.DeleteByUserID(ctx, user.ID); err != nil {
 			return err
 		}
-		return s.repo.Create(ctx, &tfmodels.TwoFactor{
+		if err := s.repo.Create(ctx, &tfmodels.TwoFactor{
 			ID:          s.kit.NewID(),
 			Secret:      encSecret,
 			BackupCodes: storedCodes,
 			UserID:      user.ID,
-			Verified:    (existing != nil && existing.Verified) || s.cfg.SkipVerificationOnEnable,
-		})
+			Verified:    s.cfg.SkipVerificationOnEnable,
+		}); err != nil {
+			return err
+		}
+		if s.cfg.SkipVerificationOnEnable {
+			updated, err := s.kit.Repos.UpdateUser(ctx, user.ID, map[string]interface{}{"TwoFactorEnabled": true})
+			if err != nil {
+				return err
+			}
+			enabledUser = updated
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	// Step 4a: a new secret starts with fresh TOTP replay state
+	if err := s.storeTOTPStep(ctx, user.ID, "0"); err != nil {
+		return nil, err
+	}
+	// Step 4b: skipVerificationOnEnable → new session carrying the enabled user, old session revoked
+	if enabledUser != nil {
+		sw, err := s.kit.ReplaceSession(ctx, current, enabledUser)
+		if err != nil {
+			return nil, err
+		}
+		s.kit.RefreshUser(ctx, enabledUser)
+		res.Cookies = s.sessionCookies(sw, s.requestDontRemember(ctx))
 	}
 	// Step 5: TOTP URI for the authenticator app (body issuer → Issuer option → app name)
 	issuer := s.cfg.Issuer
@@ -424,7 +593,12 @@ func (s *Service) Disable(ctx context.Context, current *dtos.SessionWithUser, pa
 	if err := s.checkPassword(ctx, current.User.ID, password, s.cfg.AllowPasswordless); err != nil {
 		return nil, err
 	}
-	// Step 2: turn 2FA off and drop the secrets
+	// Step 2a: revoke every trusted device of the user, not only this browser's, so a later re-enable
+	// can't be skipped with an old trust_device cookie (A HIGH-07.3)
+	if err := s.kit.Repos.DeleteVerificationsByValue(ctx, trustDevicePrefix, current.User.ID); err != nil {
+		return nil, err
+	}
+	// Step 2: turn 2FA off and drop the secrets (and the TOTP replay marker)
 	updated, err := s.kit.Repos.UpdateUser(ctx, current.User.ID, map[string]interface{}{"TwoFactorEnabled": false})
 	if err != nil {
 		return nil, err
@@ -432,6 +606,7 @@ func (s *Service) Disable(ctx context.Context, current *dtos.SessionWithUser, pa
 	if err := s.repo.DeleteByUserID(ctx, updated.ID); err != nil {
 		return nil, err
 	}
+	_ = s.kit.Repos.DeleteVerificationByIdentifier(ctx, totpStepIdentifier(updated.ID))
 	// Step 3: new session with the fresh user, old one revoked
 	sw, err := s.kit.ReplaceSession(ctx, current, updated)
 	if err != nil {
@@ -439,7 +614,7 @@ func (s *Service) Disable(ctx context.Context, current *dtos.SessionWithUser, pa
 	}
 	s.kit.RefreshUser(ctx, updated)
 	out := s.sessionCookies(sw, s.requestDontRemember(ctx))
-	// Step 4: revoke the trusted device of this browser
+	// Step 4: forget this browser's trust_device cookie (its row went in Step 2a)
 	if raw, ok := s.kit.ReadSignedCookie(ctx, TrustDeviceCookie); ok && raw != "" {
 		parts := strings.Split(raw, "!")
 		if len(parts) > 1 && parts[1] != "" {
@@ -510,9 +685,24 @@ func (s *Service) VerifyTOTP(ctx context.Context, in tfdtos.VerifyCodeInput) (*R
 	if err != nil {
 		return nil, err
 	}
-	// Step 4: check the code (current step ± 1)
-	if !VerifyTOTP(secret, in.Code, s.now(), s.cfg.TOTPOptions.Period, s.cfg.TOTPOptions.Digits) {
+	// Step 4: check the code (current step ± 1); a wrong code counts against the pending sign-in
+	step, ok := MatchTOTPStep(secret, in.Code, s.now(), s.cfg.TOTPOptions.Period, s.cfg.TOTPOptions.Digits)
+	if !ok {
+		s.countFailedAttempt(ctx, p)
 		return nil, ErrInvalidCode
+	}
+	// Step 4b: replay protection for a verified secret: the time step must be newer than the last accepted
+	// one, so an observed code can't be used again within its window (C8). The setup check of an
+	// unverified secret is not recorded, so the first sign-in right after setup still works.
+	if row.Verified {
+		fresh, err := s.acceptTOTPStep(ctx, p.user.ID, step)
+		if err != nil {
+			return nil, err
+		}
+		if !fresh {
+			s.countFailedAttempt(ctx, p)
+			return nil, ErrInvalidCode
+		}
 	}
 	var extra []http.Cookie
 	// Step 5: first successful check confirms the setup (and enables 2FA for a signed-in user)
@@ -604,9 +794,10 @@ func (s *Service) VerifyOTP(ctx context.Context, in tfdtos.VerifyCodeInput) (*Re
 			stored, counterStr = rec.Value[:i], rec.Value[i+1:]
 		}
 		counter, _ := strconv.Atoi(counterStr)
-		// Step 3: too many wrong attempts burns the code
+		// Step 3: too many wrong attempts burns the code (and counts against the pending sign-in)
 		if counter >= s.cfg.OTPOptions.AllowedAttempts {
 			_ = s.kit.Repos.DeleteVerificationByIdentifier(ctx, id)
+			s.countFailedAttempt(ctx, p)
 			return nil, ErrTooManyAttempts
 		}
 		// Step 4: wrong code → count the attempt (retry the check when another request counted first)
@@ -618,6 +809,7 @@ func (s *Service) VerifyOTP(ctx context.Context, in tfdtos.VerifyCodeInput) (*Re
 			if !swapped {
 				continue
 			}
+			s.countFailedAttempt(ctx, p)
 			return nil, ErrInvalidCode
 		}
 		matched = true
@@ -662,9 +854,10 @@ func (s *Service) VerifyBackupCode(ctx context.Context, in tfdtos.VerifyBackupCo
 	}
 	codes := DecodeBackupCodes(row.BackupCodes, s.secret(), s.cfg.BackupCodeOptions)
 	if codes == nil {
+		s.countFailedAttempt(ctx, p)
 		return nil, ErrInvalidBackupCode
 	}
-	// Step 3: the code must be one of them; it is removed from the list
+	// Step 3: the code must be one of them; it is removed from the list (a wrong one counts against the pending sign-in)
 	found := false
 	remaining := make([]string, 0, len(codes))
 	for _, c := range codes {
@@ -675,6 +868,7 @@ func (s *Service) VerifyBackupCode(ctx context.Context, in tfdtos.VerifyBackupCo
 		remaining = append(remaining, c)
 	}
 	if !found {
+		s.countFailedAttempt(ctx, p)
 		return nil, ErrInvalidBackupCode
 	}
 	// Step 4: compare-and-swap so a concurrent request cannot reuse the same code

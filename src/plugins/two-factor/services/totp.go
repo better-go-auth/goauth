@@ -48,7 +48,16 @@ func totpCounter(t time.Time, period time.Duration) uint64 {
 
 // VerifyTOTP checks code against the current, previous and next time step (better-auth's window 1).
 func VerifyTOTP(secret, code string, t time.Time, period time.Duration, digits int) bool {
+	_, ok := MatchTOTPStep(secret, code, t, period, digits)
+	return ok
+}
+
+// MatchTOTPStep is VerifyTOTP that also returns the matching time step (the HOTP counter), so a caller can
+// refuse a step it already accepted (replay protection). Every step of the window is compared, so the
+// timing does not depend on which one matched; when several match, the newest wins.
+func MatchTOTPStep(secret, code string, t time.Time, period time.Duration, digits int) (uint64, bool) {
 	counter := int64(totpCounter(t, period))
+	var step uint64
 	ok := false
 	for i := int64(-1); i <= 1; i++ {
 		if counter+i < 0 {
@@ -56,10 +65,10 @@ func VerifyTOTP(secret, code string, t time.Time, period time.Duration, digits i
 		}
 		want := HOTP(secret, uint64(counter+i), digits)
 		if subtle.ConstantTimeCompare([]byte(want), []byte(code)) == 1 {
-			ok = true
+			ok, step = true, uint64(counter+i)
 		}
 	}
-	return ok
+	return step, ok
 }
 
 // TOTPURI builds the otpauth:// URI exactly like @better-auth/utils/otp createOTP(...).url(issuer, account):

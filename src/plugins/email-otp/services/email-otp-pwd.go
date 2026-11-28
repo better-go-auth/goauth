@@ -80,9 +80,10 @@ func (s *EmailOTPService) ChangeEmail(ctx context.Context, userID, newEmail, otp
 		return nil, ErrEmailIsTheSame
 	}
 
-	// Step 2: Verify OTP against stored value with attempt tracking
+	// Step 2: Verify OTP against stored value with attempt tracking and consume it atomically, so one code
+	// changes the email once (HIGH-06); a failure below leaves it consumed (request a new code)
 	identifier := s.changeEmailIdentifier(current.Email, newEmail)
-	if err := s.verifyOTPAttempt(ctx, identifier, otp, false); err != nil {
+	if err := s.verifyOTPAttempt(ctx, identifier, otp, true); err != nil {
 		return nil, err
 	}
 
@@ -121,8 +122,7 @@ func (s *EmailOTPService) ChangeEmail(ctx context.Context, userID, newEmail, otp
 
 		// better-auth keeps accounts untouched on an email change (a credential account's accountId is the
 		// user id, not the email), so no account is created or rewritten here
-		// Step 4: Consume OTP upon successful verification
-		_ = s.repos.DeleteVerificationByIdentifier(txCtx, identifier)
+		// Step 4: the OTP was already consumed in Step 2
 
 		return nil
 	})

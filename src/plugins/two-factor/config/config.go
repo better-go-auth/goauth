@@ -18,8 +18,10 @@ const (
 	DefaultOTPDigits             = 6
 	DefaultOTPPeriod             = 3 * time.Minute // otpOptions.period: 3 (minutes)
 	DefaultOTPAllowedAttempts    = 5
-	DefaultBackupCodeAmount      = 10
-	DefaultBackupCodeLength      = 10
+	// DefaultChallengeAllowedAttempts is goauth's limit of wrong codes per pending sign-in (not in better-auth).
+	DefaultChallengeAllowedAttempts = 5
+	DefaultBackupCodeAmount         = 10
+	DefaultBackupCodeLength         = 10
 )
 
 // Config mirrors better-auth's twoFactor({...}) options.
@@ -34,6 +36,10 @@ type Config struct {
 	TrustDeviceMaxAge time.Duration
 	// TwoFactorCookieMaxAge is how long the pending sign-in (two_factor cookie) is valid (default 10 minutes).
 	TwoFactorCookieMaxAge time.Duration
+	// ChallengeAllowedAttempts is how many wrong TOTP, OTP or backup codes one pending sign-in accepts in
+	// total before it is revoked and the user must sign in again (default 5). goauth-only: better-auth relies
+	// on its rate limiter alone, which is off unless RateLimit.Enabled is set.
+	ChallengeAllowedAttempts int
 
 	TOTPOptions       TOTPOptions
 	OTPOptions        OTPOptions
@@ -123,6 +129,9 @@ func (c Config) WithDefaults() Config {
 	}
 	if c.TwoFactorCookieMaxAge <= 0 {
 		c.TwoFactorCookieMaxAge = DefaultTwoFactorCookieMaxAge
+	}
+	if c.ChallengeAllowedAttempts <= 0 {
+		c.ChallengeAllowedAttempts = DefaultChallengeAllowedAttempts
 	}
 	// Step 2: TOTP
 	if c.TOTPOptions.Digits <= 0 {
