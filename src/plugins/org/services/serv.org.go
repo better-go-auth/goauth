@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/better-go-auth/goauth/src/providers/access"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -530,15 +531,25 @@ func (s *OrgService) DeleteOrganization(ctx context.Context, orgID, requestingUs
 		}
 	}
 
-	// Step 5: Delete organization from repository
+	// Step 5: Remember which live sessions (database and secondary storage) have this organization active;
+	// the lists cannot be built once the members are gone
+	affected := s.sessionsWithActiveOrg(ctx, orgID)
+
+	// Step 6: Delete organization from repository (this also clears the active organization on every
+	// session row in the database, there is no session -> organization foreign key to do it)
 	if err := s.orgRepo.DeleteOrg(ctx, orgID); err != nil {
 		return err
 	}
 
-	// Step 6: Invalidate cached dynamic roles
+	// Step 7: Clear the active organization on the remembered sessions through the session manager so the
+	// copies held in secondary storage (sessions kept only there, and caches) stop pointing at the deleted
+	// organization. The organization is already gone, so a failure is logged instead of failing the request.
+	s.clearActiveOrgOnSessions(ctx, orgID, affected)
+
+	// Step 8: Invalidate cached dynamic roles
 	s.invalidateRoleCache(ctx, orgID)
 
-	// Step 7: Execute afterDeleteOrganization lifecycle hook if configured
+	// Step 9: Execute afterDeleteOrganization lifecycle hook if configured
 	if s.Config.OrganizationHooks.AfterDeleteOrganization != nil {
 		_ = s.Config.OrganizationHooks.AfterDeleteOrganization(ctx, orgconfig.AfterDeleteOrgData{
 			Organization: org,
@@ -547,6 +558,86 @@ func (s *OrgService) DeleteOrganization(ctx context.Context, orgID, requestingUs
 	}
 
 	return nil
+}
+
+// sessionsWithActiveOrg returns the session tokens (of the organization's members) that have orgID, or one
+// of its teams, active. Sessions of users who already left the organization cannot be enumerated here; their
+// database rows are cleared by the repository and their secondary storage copies are not reachable.
+func (s *OrgService) sessionsWithActiveOrg(ctx context.Context, orgID string) []string {
+	if s.sessionMgr == nil {
+		return nil
+	}
+	// Step 1: the organization's team IDs
+	teamIDs := map[string]bool{}
+	if s.teamRepo != nil {
+		for offset := 0; ; offset += orgBatch {
+			teams, _, err := s.teamRepo.ListTeamsByOrgID(ctx, orgID, models.Pagination{Limit: orgBatch, Offset: offset})
+			if err != nil {
+				slog.WarnContext(ctx, "orgsvc: list teams of deleted organization", "organizationId", orgID, "error", err)
+				break
+			}
+			for _, t := range teams {
+				teamIDs[t.ID] = true
+			}
+			if len(teams) < orgBatch {
+				break
+			}
+		}
+	}
+	// Step 2: every member's live sessions that point at the organization or one of its teams
+	var tokens []string
+	for offset := 0; ; offset += orgBatch {
+		members, _, err := s.memberRepo.ListMembersByOrgID(ctx, orgID, models.Pagination{Limit: orgBatch, Offset: offset})
+		if err != nil {
+			slog.WarnContext(ctx, "orgsvc: list members of deleted organization", "organizationId", orgID, "error", err)
+			break
+		}
+		for _, m := range members {
+			list, err := s.sessionMgr.List(ctx, m.UserID)
+			if err != nil {
+				slog.WarnContext(ctx, "orgsvc: list sessions of organization member", "userId", m.UserID, "error", err)
+				continue
+			}
+			for _, sd := range list {
+				inOrg := sd.ActiveOrganizationID != nil && *sd.ActiveOrganizationID == orgID
+				inTeam := sd.ActiveTeamID != nil && teamIDs[*sd.ActiveTeamID]
+				if (inOrg || inTeam) && sd.Token != "" {
+					tokens = append(tokens, sd.Token)
+				}
+			}
+		}
+		if len(members) < orgBatch {
+			break
+		}
+	}
+	return tokens
+}
+
+// orgBatch is the page size used when walking an organization's members and teams.
+const orgBatch = 200
+
+// clearActiveOrgOnSessions sets the active organization, its role and type, and the active team of the given
+// sessions to NULL (nil), updating the database row and the secondary storage copy.
+func (s *OrgService) clearActiveOrgOnSessions(ctx context.Context, orgID string, tokens []string) {
+	for _, tok := range tokens {
+		sw, err := s.sessionMgr.Get(ctx, tok)
+		if err != nil || sw == nil {
+			continue // revoked or expired in the meantime
+		}
+		// Update (not UpdatePatch) is used because a patch cannot set a field to NULL. The team always goes
+		// (it belongs to the deleted organization); the organization fields only when it is the active one.
+		data := map[string]any{"ActiveTeamID": (*string)(nil)}
+		if sameOrgID(sw.Session.ActiveOrganizationID, &orgID) {
+			data["ActiveOrganizationID"] = (*string)(nil)
+			data["ActiveOrganizationRole"] = (*string)(nil)
+			data["ActiveOrganizationType"] = (*string)(nil)
+		}
+		_, err = s.sessionMgr.Update(ctx, sw, data)
+		if err != nil {
+			slog.WarnContext(ctx, "orgsvc: clear active organization on session of deleted organization",
+				"organizationId", orgID, "sessionId", sw.Session.ID, "error", err)
+		}
+	}
 }
 
 func (s *OrgService) ListOrganizations(ctx context.Context, userID string) ([]models.Organization, error) {

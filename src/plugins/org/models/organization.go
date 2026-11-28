@@ -32,9 +32,6 @@ type Organization struct {
 	CreatedBy string `json:"createdBy" gorm:"index" bun:"created_by"`
 	// OrgType is the organization type or category (e.g. personal, business, enterprise).
 	OrgType *string `json:"orgType,omitempty" gorm:"size:255" bun:"org_type"`
-
-	// Sessions only declares the session.activeOrganizationId foreign key.
-	Sessions []coremodels.Session `json:"-" gorm:"foreignKey:ActiveOrganizationID;constraint:OnDelete:SET NULL"`
 }
 
 // OrgMemberRole defines the roles available within an organization.

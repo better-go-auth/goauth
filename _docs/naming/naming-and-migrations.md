@@ -128,9 +128,9 @@ db.AutoMigrate(goauth.Models(opts.Plugins...)...)
 
 then run goauth with `Migration: config.MigrateVerify` (or `MigrateOff`).
 
-One difference from Auto mode: the foreign key `session.active_organization_id -> organization.id` is a has-many
-constraint that lives on the child table, which GORM only creates through the org plugin's migrator. Add it in
-your migration if you need it (the column and its index exist either way).
+`AutoMigrate(goauth.Models(...))` creates exactly the schema of Auto mode. There is no foreign key from
+`session.active_organization_id` to `organization`: deleting an organization clears the active organization
+(and role, type and active team) on its sessions in code, in the database and in secondary storage.
 
 ### Atlas
 

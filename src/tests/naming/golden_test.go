@@ -122,8 +122,9 @@ T session
   C updated_at datetime nn=1
   C user_agent text nn=0
   C user_id text nn=1
+  I idx_session_token u=1 (token)
+  I idx_session_user_id u=0 (user_id)
   I sqlite_autoindex_session_1 u=1 (id)
-  F session.active_organization_id->organization.id
   F session.impersonated_by->user.id
   F session.user_id->user.id
 T team

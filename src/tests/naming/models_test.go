@@ -146,47 +146,11 @@ func TestAutoMigrateOfModelsMatchesSetup(t *testing.T) {
 				t.Fatalf("AutoMigrate(Models): %v", err)
 			}
 			got := dumpSchema(dbB)
-			// Two documented differences, both on the session table: (1) the session -> organization foreign key
-			// is created by the org plugin's migrator (gorm only creates a has-many constraint from the child's
-			// side); (2) on SQLite, adding that constraint rebuilds the session table and drops its two indexes
-			// (a gorm SQLite driver limitation that predates this change), so they only exist in the AutoMigrate
-			// path. Everything else must be identical.
-			want = dropFK(want, "active_organization_id")
-			got = dropFK(got, "active_organization_id")
-			got = dropTableIndexes(got, p.sessionTable)
 			if got != want {
 				t.Fatalf("schemas differ.\n--- AutoMigrate(Models) ---\n%s\n--- SetupGoAuth ---\n%s", got, want)
 			}
 		})
 	}
-}
-
-// dropTableIndexes removes the named (non-automatic) index lines of one table from a dump.
-func dropTableIndexes(dump, table string) string {
-	var out []string
-	in := false
-	for _, l := range strings.Split(dump, "\n") {
-		if strings.HasPrefix(l, "T ") {
-			in = l == "T "+table
-		}
-		if in && strings.HasPrefix(l, "  I idx_") {
-			continue
-		}
-		out = append(out, l)
-	}
-	return strings.Join(out, "\n")
-}
-
-// dropFK removes the foreign-key lines mentioning the given column.
-func dropFK(dump, col string) string {
-	var out []string
-	for _, l := range strings.Split(dump, "\n") {
-		if strings.HasPrefix(l, "  F ") && strings.Contains(l, "."+col+"->") {
-			continue
-		}
-		out = append(out, l)
-	}
-	return strings.Join(out, "\n")
 }
 
 // TestPlainNamerFallback: a loader that parses goauth's models with a plain namer (Atlas's gormschema) still

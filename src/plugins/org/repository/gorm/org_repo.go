@@ -74,6 +74,15 @@ func (r *OrgRepo) UpdateOrg(ctx context.Context, id string, data map[string]inte
 func (r *OrgRepo) DeleteOrg(ctx context.Context, id string) error {
 	db := getDB(ctx, r.db)
 	return db.Transaction(func(tx *gorm.DB) error {
+		// Step 0: sessions that have the organization (or one of its teams) active lose it. There is no
+		// session -> organization foreign key, so the database does not do this (SET NULL) any more. Cached
+		// copies in secondary storage are cleared by the service through the session manager.
+		clearActive := map[string]any{"ActiveOrganizationID": nil, "ActiveOrganizationRole": nil, "ActiveOrganizationType": nil, "ActiveTeamID": nil}
+		if err := tx.Model(&coremodels.Session{}).
+			Where(&coremodels.Session{ActiveOrganizationID: &id}, "ActiveOrganizationID").
+			Updates(clearActive).Error; err != nil {
+			return fmt.Errorf("gorm/org: clear active organization on sessions: %w", err)
+		}
 		// Step 1: team members of the organization's teams, then the teams (no reliance on DB cascades,
 		// which are off on SQLite without foreign_keys and on schemas created by other tools)
 		if tx.Migrator().HasTable(&models.TeamMember{}) && tx.Migrator().HasTable(&models.Team{}) {
@@ -81,6 +90,12 @@ func (r *OrgRepo) DeleteOrg(ctx context.Context, id string) error {
 				Model(&models.Team{}).
 				Select(gormutil.Col(r.db, &models.Team{}, "ID").Name).
 				Where(&models.Team{OrganizationID: id}, "OrganizationID")
+			// sessions whose active team belongs to the organization (whatever their active organization is)
+			if err := tx.Model(&coremodels.Session{}).
+				Where(clause.Expr{SQL: "? IN (?)", Vars: []any{gormutil.Col(r.db, &coremodels.Session{}, "ActiveTeamID"), teamIDs}}).
+				Updates(map[string]any{"ActiveTeamID": nil}).Error; err != nil {
+				return fmt.Errorf("gorm/org: clear active team on sessions: %w", err)
+			}
 			if err := tx.Where(clause.Expr{SQL: "? IN (?)", Vars: []any{gormutil.Col(r.db, &models.TeamMember{}, "TeamID"), teamIDs}}).
 				Delete(&models.TeamMember{}).Error; err != nil {
 				return fmt.Errorf("gorm/org: delete team members: %w", err)
