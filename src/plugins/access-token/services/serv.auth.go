@@ -14,10 +14,12 @@ import (
 	errors "github.com/better-go-auth/goauth/src/common/autherr"
 	"github.com/better-go-auth/goauth/src/common/dtos"
 	"github.com/better-go-auth/goauth/src/common/util"
+	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/models"
 	model_dtos "github.com/better-go-auth/goauth/src/models/dtos"
 	modeldtos "github.com/better-go-auth/goauth/src/models/dtos"
 	"github.com/better-go-auth/goauth/src/models/enums"
+	"github.com/better-go-auth/goauth/src/plugins"
 	accesstokendtos "github.com/better-go-auth/goauth/src/plugins/access-token/dtos"
 	accTokInterfaces "github.com/better-go-auth/goauth/src/plugins/access-token/services/interfaces"
 )
@@ -140,16 +142,27 @@ func (aus *AuthService) RegisterWithEmail(ctx context.Context, input accesstoken
 	return &svcint.SignUpResult{User: modeldtos.UserFromModel(created)}, nil
 }
 
+// LoginSignInPath is the AfterSignIn path /login reports to the sign-in interceptors. /login is an
+// email + password sign-in, so it uses core's "/sign-in/email": the two-factor plugin (and any other plugin
+// that guards credential sign-ins) then applies exactly the rules it applies to core sign-in.
+const LoginSignInPath = "/sign-in/email"
+
 // Login (acc-03) [companyId, Role, Password]
+//
+// Security: like core POST /sign-in/email, the AfterSignIn interceptors run before any credential is issued.
+// When one replaces the response (two-factor's {"twoFactorRedirect": true, "twoFactorMethods": [...]}), Login
+// issues no JWT pair: it revokes the session the sign-in created and returns the challenge in
+// TokenResponse.Challenge (AuthTokens nil). The Huma handler turns that into the challenge response.
 func (aus *AuthService) Login(ctx context.Context, input accesstokendtos.LoginData) (dtos.GResp[accesstokendtos.TokenResponse], error) {
 	if aus.coreAuthSvc == nil {
 		return dtos.InternalErrMS[accesstokendtos.TokenResponse]("core auth service not available"), fmt.Errorf("core auth service not available")
 	}
 	// 1. Delegate verification, password check, rehash, bans, and session creation to core auth
+	//    (the session records the client IP and user agent, like core sign-in)
 	signInResult, err := aus.coreAuthSvc.SignInEmail(ctx, model_dtos.SignInEmailInput{
 		Email:    input.LoginInfo,
 		Password: input.Password,
-	}, authint.SessionMeta{})
+	}, aus.sessionMeta(ctx))
 	if err != nil {
 		return dtos.BadReqC[accesstokendtos.TokenResponse](errors.EmailOrPassword), err
 	}
@@ -158,16 +171,67 @@ func (aus *AuthService) Login(ctx context.Context, input accesstokendtos.LoginDa
 		return dtos.BadReqC[accesstokendtos.TokenResponse](errors.EmailOrPassword), errors.EmailOrPasswordErr
 	}
 
-	// 2. Access Token Plugin Duty: Issue JWT Access Token + Refresh Token
+	// 2. Run the AfterSignIn interceptors (two-factor) exactly like core sign-in does
+	var challenge *plugins.SignInChallenge
+	if aus.Hooks != nil {
+		challenge, err = aus.Hooks.TriggerAfterSignIn(ctx, plugins.SignInEvent{
+			Path:         LoginSignInPath,
+			Session:      signInResult.Session,
+			DontRemember: signInResult.DontRemember,
+			Request:      config.GetHTTPRequest(ctx),
+		})
+		if err != nil {
+			// fail closed: the half-finished sign-in must not leave a usable session behind
+			aus.revokeLoginSession(ctx, signInResult.Session)
+			return dtos.InternalErrMS[accesstokendtos.TokenResponse]("sign-in interceptor failed"), err
+		}
+	}
+
+	// 3. A challenge replaces the sign-in: no tokens, and the temporary session is revoked
+	if challenge.Replaces() {
+		aus.revokeLoginSession(ctx, signInResult.Session)
+		return dtos.SuccessOkCode(accesstokendtos.TokenResponse{Challenge: challenge}, errors.Success, 0), nil
+	}
+
+	// 4. Access Token Plugin Duty: Issue JWT Access Token + Refresh Token
 	tokens, err := aus.SesSvc.Tokens(&signInResult.Session.Session, signInResult.User.Role)
 	if err != nil {
 		return dtos.InternalErrMS[accesstokendtos.TokenResponse](err.Error()), err
 	}
 
+	// 5. The tokens, plus any cookies an interceptor let through (e.g. a rotated trust_device cookie)
 	return dtos.SuccessCreated(accesstokendtos.TokenResponse{
 		AuthTokens: tokens,
 		UserData:   signInResult.User,
+		Challenge:  challenge,
 	}, 1), nil
+}
+
+// sessionMeta returns the IP address and user agent for the session /login creates (empty outside HTTP).
+func (aus *AuthService) sessionMeta(ctx context.Context) authint.SessionMeta {
+	if aus.Meta == nil {
+		return authint.SessionMeta{}
+	}
+	return aus.Meta(ctx)
+}
+
+// revokeLoginSession revokes the session a /login sign-in created when it must not be used (a sign-in
+// challenge replaced it, or an interceptor failed). The two-factor interceptor already deletes it; this is
+// idempotent and also blacklists the session id, so no access JWT for it can ever be accepted.
+func (aus *AuthService) revokeLoginSession(ctx context.Context, sw *model_dtos.SessionWithUser) {
+	// Step 1: nothing to revoke
+	if sw == nil || aus.SesSvc == nil {
+		return
+	}
+	// Step 2: delete it from every store (a missing session is fine: the interceptor may have deleted it)
+	if aus.SesSvc.Mgr != nil && sw.Session.Token != "" {
+		_ = aus.SesSvc.Mgr.Delete(ctx, sw.Session.Token)
+	}
+	// Step 3: drop the sid index and blacklist the id
+	if sw.Session.ID != "" {
+		aus.SesSvc.deleteSidIndex(ctx, sw.Session.ID)
+		_ = aus.SesSvc.BlacklistSession(ctx, sw.Session.ID)
+	}
 }
 
 // ResetToken (acc-04) exchanges a refresh token (the session token) for new tokens.

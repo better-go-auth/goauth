@@ -1,9 +1,16 @@
 package dtos
 
 import (
+	"encoding/json"
+	"reflect"
 	"time"
 
+	"github.com/danielgtaylor/huma/v2"
+
+	commondtos "github.com/better-go-auth/goauth/src/common/dtos"
+
 	"github.com/better-go-auth/goauth/src/models/dtos"
+	"github.com/better-go-auth/goauth/src/plugins"
 )
 
 // VerificationInput is for verifying registration email.
@@ -30,6 +37,10 @@ type RefreshTokenInput struct {
 type TokenResponse struct {
 	AuthTokens *AuthTokens       `json:"auth_tokens"`
 	UserData   dtos.UserResponse `json:"user_data"`
+	// Challenge is the AfterSignIn interceptor result of /login (not serialised). When Challenge.Replaces()
+	// (e.g. two-factor), AuthTokens is nil and the challenge body/cookies are the response; otherwise its
+	// ExtraCookies (e.g. a rotated trust_device cookie) are added to the token response.
+	Challenge *plugins.SignInChallenge `json:"-"`
 }
 
 // =========================. password reset related
@@ -77,6 +88,45 @@ type AuthTokens struct {
 type LegacySignInResponse struct {
 	dtos.SignInResponse
 	AuthTokens *AuthTokens `json:"authTokens,omitempty"`
+}
+
+// LoginResponse is the POST /login body. Normally it is the GResp[LegacySignInResponse] envelope with the
+// JWT pair (embedded, so Go callers keep reading resp.Body.Body.AuthTokens). When a sign-in interceptor
+// replaced the sign-in (two-factor), it is a GResp whose body is the challenge body instead, e.g.
+// {"body": {"twoFactorRedirect": true, "twoFactorMethods": ["totp"]}, "status": 200, "code": "SUCCESS", ...};
+// the embedded GResp is then empty (no tokens) and Challenge returns the challenge envelope.
+type LoginResponse struct {
+	commondtos.GResp[LegacySignInResponse]
+	challenge *commondtos.GResp[any]
+}
+
+// NewChallengeLoginResponse is a LoginResponse that serialises as the challenge envelope.
+func NewChallengeLoginResponse(challenge commondtos.GResp[any]) LoginResponse {
+	return LoginResponse{challenge: &challenge}
+}
+
+// Challenge returns the challenge envelope, or nil for a normal token response.
+func (r LoginResponse) Challenge() *commondtos.GResp[any] { return r.challenge }
+
+// Schema documents the body as one of the two envelopes. It also keeps Huma's schema-link transformer away
+// from this type: that transformer re-encodes a struct body field by field (adding "$schema"), which would
+// bypass MarshalJSON and drop the challenge.
+func (LoginResponse) Schema(r huma.Registry) *huma.Schema {
+	return &huma.Schema{
+		Description: "The JWT pair (201), or a sign-in challenge such as two-factor's {twoFactorRedirect, twoFactorMethods} in body (200).",
+		OneOf: []*huma.Schema{
+			r.Schema(reflect.TypeOf(commondtos.GResp[LegacySignInResponse]{}), true, "LegacyLoginTokensResponse"),
+			r.Schema(reflect.TypeOf(commondtos.GResp[map[string]any]{}), true, "LegacyLoginChallengeResponse"),
+		},
+	}
+}
+
+// MarshalJSON writes the challenge envelope when set, else the token envelope.
+func (r LoginResponse) MarshalJSON() ([]byte, error) {
+	if r.challenge != nil {
+		return json.Marshal(r.challenge)
+	}
+	return json.Marshal(r.GResp)
 }
 
 // SessionOpt are the options of a legacy access/refresh session.

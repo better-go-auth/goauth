@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+
 	"github.com/better-go-auth/goauth/src/app/repository/repo_interfaces"
 	authint "github.com/better-go-auth/goauth/src/app/services/interfaces"
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
@@ -33,6 +35,9 @@ type AuthService struct {
 	// EmailAndPassword config (0 means the better-auth defaults 8 and 128).
 	MinPasswordLength int
 	MaxPasswordLength int
+	// Meta returns the request metadata (IP address, user agent) stored on the session /login creates.
+	// The plugin sets it from the core config (Advanced.IPAddress); nil stores none.
+	Meta func(ctx context.Context) authint.SessionMeta
 }
 
 var _ accTokInterfaces.IAccessTokenAuthService = (*AuthService)(nil)

@@ -53,29 +53,19 @@ func (p *Plugin) buildMiddleware(authCfg config.AuthConfig) func(ctx huma.Contex
 						return
 					}
 				}
-				// 1. Verify access JWT
-				claims, err := jwttoken.ValidateAccessToken(raw, accessSecret)
-				if err == nil && claims != nil && claims.SessionID != "" {
+				// 1. Verify access JWT, then the revocation check + live session lookup (cache fast-path with DB
+				//    fallback). validateAccessClaims is shared with HTTPMiddleware so both apply the same rules.
+				if v, ok := p.validateAccessClaims(ctx.Context(), raw, accessSecret, true); ok {
+					claims, sessWithUsr, tok := v.Claims, v.Session, v.Token
 					// Snapshot the org/role/type/team claims from the incoming JWT BEFORE Layer 1 syncs them
 					// from the live session, so Layer 2 can later detect if the JWT is out of date.
-					tokenOrgID := claims.ActiveOrgId
-					tokenOrgRole := claims.ActiveOrgRole
-					tokenOrgType := claims.ActiveOrgType
-					tokenTeamID := claims.ActiveTeamId
+					tokenOrgID := v.TokenOrgID
+					tokenOrgRole := v.TokenOrgRole
+					tokenOrgType := v.TokenOrgType
+					tokenTeamID := v.TokenTeamID
 
-					// 2. Revocation check + live session lookup (cache fast-path with DB fallback)
-					sessWithUsr, sessToken := p.resolveLiveSessionByID(ctx.Context(), claims.SessionID, true)
-					// put the session user in the context
-					if sessWithUsr != nil {
-						tok := sessToken
-						if tok == "" {
-							tok = sessWithUsr.Session.Token
-						}
-
-						// Layer 1 fix: Sync JWT claims with live session active org/role/team
-						// so subsequent requests with an older JWT immediately reflect session state.
-						syncClaimsFromSession(claims, &sessWithUsr.Session)
-
+					// 2. put the session user in the context
+					{
 						// Attach to context
 						stdCtx := ctx.Context()
 						stdCtx = humaadapter.WithSession(stdCtx, sessWithUsr)
@@ -149,6 +139,63 @@ func (p *Plugin) buildMiddleware(authCfg config.AuthConfig) func(ctx huma.Contex
 		}
 		next(ctx)
 	}
+}
+
+// accessVerdict is the result of validateAccessClaims for an accepted access JWT.
+type accessVerdict struct {
+	// Claims are the JWT claims, with the org/role/type/team synced from the live session.
+	Claims *token.CustomClaims
+	// Session is the live session (and user) the JWT's sid names.
+	Session *dtos.SessionWithUser
+	// Token is that session's token.
+	Token string
+	// TokenOrgID .. TokenTeamID are the org/role/type/team the JWT itself carried, before the sync.
+	TokenOrgID, TokenOrgRole, TokenOrgType, TokenTeamID string
+}
+
+// validateAccessClaims is the single access-JWT check shared by the Huma middleware (buildMiddleware) and
+// HTTPMiddleware, so the two can never disagree: a JWT is accepted only when
+//   - it is a well-formed 3-segment JWT with a valid signature and expiry, and names a session (sid);
+//   - that session is not blacklisted (signed out / revoked) and still exists and is unexpired
+//     (resolveLiveSessionByID: sid cache fast path, DB fallback);
+//   - the session belongs to the JWT's user.
+//
+// It returns ok=false for every other input.
+func (p *Plugin) validateAccessClaims(ctx context.Context, raw, accessSecret string, populateCache bool) (*accessVerdict, bool) {
+	// Step 1: only a 3-segment token can be an access JWT
+	if raw == "" || strings.Count(raw, ".") != 2 {
+		return nil, false
+	}
+	// Step 2: signature, expiry and the session id claim
+	claims, err := jwttoken.ValidateAccessToken(raw, accessSecret)
+	if err != nil || claims == nil || claims.SessionID == "" {
+		return nil, false
+	}
+	v := &accessVerdict{
+		Claims:       claims,
+		TokenOrgID:   claims.ActiveOrgId,
+		TokenOrgRole: claims.ActiveOrgRole,
+		TokenOrgType: claims.ActiveOrgType,
+		TokenTeamID:  claims.ActiveTeamId,
+	}
+	// Step 3: Revocation check + live session lookup (cache fast-path with DB fallback)
+	sessWithUsr, sessToken := p.resolveLiveSessionByID(ctx, claims.SessionID, populateCache)
+	if sessWithUsr == nil {
+		return nil, false
+	}
+	// Step 4: the session must belong to the JWT's user
+	if claims.UserID != "" && sessWithUsr.User.ID != "" && claims.UserID != sessWithUsr.User.ID {
+		return nil, false
+	}
+	tok := sessToken
+	if tok == "" {
+		tok = sessWithUsr.Session.Token
+	}
+	v.Session, v.Token = sessWithUsr, tok
+	// Step 5: Layer 1 fix: Sync JWT claims with live session active org/role/team
+	// so subsequent requests with an older JWT immediately reflect session state.
+	syncClaimsFromSession(claims, &sessWithUsr.Session)
+	return v, true
 }
 
 // resolveLiveSessionByID after a jwt token is verified, gets the token by session.id and checks if it is revoked

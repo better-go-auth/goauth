@@ -71,16 +71,33 @@ func (h *AccessTokenHandler) Register(ctx context.Context, inputs *humatypes.Hum
 }
 
 // Login handles POST /login.
-func (h *AccessTokenHandler) Login(ctx context.Context, inputs *humatypes.HumaReqBody[accesstokendtos.LoginData]) (*humatypes.HumaRes[dtos.GResp[accesstokendtos.LegacySignInResponse]], error) {
+//
+// Two-factor (any AfterSignIn challenge): core POST /sign-in/email answers 200 with the challenge body
+// ({"twoFactorRedirect": true, "twoFactorMethods": [...]}) and the challenge cookies (the signed two_factor
+// cookie, expired session cookies), and sets no session. /login does the same within its legacy envelope:
+// 200, the same cookies, and {"body": <challenge body>, "status": 200, "code": "SUCCESS", ...}, with no
+// auth_tokens / authTokens and no access-token / refresh-token cookies (see accesstokendtos.LoginResponse).
+// The client completes the challenge on the core two-factor routes (e.g. POST /two-factor/verify-totp),
+// which return a session token; that token is a refresh token, so POST /refresh {token} then yields the
+// JWT pair.
+func (h *AccessTokenHandler) Login(ctx context.Context, inputs *humatypes.HumaReqBody[accesstokendtos.LoginData]) (*humatypes.HumaRes[accesstokendtos.LoginResponse], error) {
+	// Step 1: verify the credentials and run the sign-in interceptors
 	tkn, err := h.AuthServ.Login(ctx, inputs.Body)
 	if err != nil {
 		return nil, legacyError(ctx, http.StatusUnauthorized, err)
 	}
-	cookies := h.tokenCookies(tkn.Body.AuthTokens)
+	// Step 2: a challenge replaced the sign-in: its cookies and body, never tokens
+	if ch := tkn.Body.Challenge; ch.Replaces() {
+		body := accesstokendtos.NewChallengeLoginResponse(dtos.SuccessOkCode[any](ch.Body, autherr.Success, 0))
+		return humatypes.MakeRes(body, http.StatusOK, ch.Cookies...), nil
+	}
+	// Step 3: the JWT pair as cookies, plus any cookies an interceptor added (e.g. a rotated trust_device)
+	cookies := append(h.tokenCookies(tkn.Body.AuthTokens), tkn.Body.Challenge.Extra()...)
 	token := ""
 	if tkn.Body.AuthTokens != nil {
 		token = tkn.Body.AuthTokens.AccessToken
 	}
+	// Step 4: the legacy body
 	// u := authDtos.UserFromModel(&tkn.Body.UserData)
 	resp := accesstokendtos.LegacySignInResponse{
 		SignInResponse: authDtos.SignInResponse{
@@ -90,7 +107,8 @@ func (h *AccessTokenHandler) Login(ctx context.Context, inputs *humatypes.HumaRe
 		},
 		AuthTokens: tkn.Body.AuthTokens,
 	}
-	return humatypes.MakeRes(dtos.SuccessCreated(resp, tkn.RowsAffected), 201, cookies...), nil
+	body := accesstokendtos.LoginResponse{GResp: dtos.SuccessCreated(resp, tkn.RowsAffected)}
+	return humatypes.MakeRes(body, 201, cookies...), nil
 }
 
 // RefreshToken handles POST /refresh.

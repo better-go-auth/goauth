@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	humaadapter "github.com/better-go-auth/goauth/src/app/adapters/huma"
 	"github.com/better-go-auth/goauth/src/app/repository/repo_interfaces"
 	authint "github.com/better-go-auth/goauth/src/app/services/interfaces"
 
@@ -21,7 +22,6 @@ import (
 	"github.com/better-go-auth/goauth/src/plugins"
 	humaaccesstoken "github.com/better-go-auth/goauth/src/plugins/access-token/adapters/huma"
 	accesstokenconfig "github.com/better-go-auth/goauth/src/plugins/access-token/config"
-	jwttoken "github.com/better-go-auth/goauth/src/plugins/access-token/jwttoken"
 	"github.com/better-go-auth/goauth/src/plugins/access-token/services"
 	"github.com/better-go-auth/goauth/src/providers/authcrypto"
 	sec_storage "github.com/better-go-auth/goauth/src/providers/sec-storage"
@@ -214,6 +214,9 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 	// /signup enforces the same password length bounds as core sign-up
 	p.authSvc.MinPasswordLength = ictx.Config.EmailAndPassword.MinPasswordLength
 	p.authSvc.MaxPasswordLength = ictx.Config.EmailAndPassword.MaxPasswordLength
+	// /login stores the client IP and user agent on its session, like core sign-in
+	coreConf := ictx.Config
+	p.authSvc.Meta = func(ctx context.Context) authint.SessionMeta { return humaadapter.SessionMeta(coreConf, ctx) }
 
 	// Register lifecycle hook to blacklist session and clean up sid index upon revocation
 	if ictx.Hooks != nil {
@@ -329,6 +332,11 @@ func (p *Plugin) InitMiddleware(authCfg ...config.AuthConfig) func(ctx huma.Cont
 }
 
 // HTTPMiddleware exports a standard net/http middleware (func(http.Handler) http.Handler) for client applications.
+//
+// Security: it applies exactly the Huma middleware's check (validateAccessClaims): a signed-out, revoked or
+// banned user's JWT (blacklisted sid, deleted or expired session) sets no claims, even before it expires.
+// An accepted JWT puts the claims (synced from the live session), the user / org ids, the session and its
+// token in the request context. Requests without a valid JWT pass through unauthenticated.
 func (p *Plugin) HTTPMiddleware(authCfg ...config.AuthConfig) func(http.Handler) http.Handler {
 	cfg := p.authConfig
 	if len(authCfg) > 0 {
@@ -338,20 +346,22 @@ func (p *Plugin) HTTPMiddleware(authCfg ...config.AuthConfig) func(http.Handler)
 
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Step 1: a Bearer token
 			authHeader := r.Header.Get("Authorization")
 			if strings.HasPrefix(strings.ToLower(authHeader), "bearer ") {
 				raw := strings.TrimSpace(authHeader[7:])
-				if raw != "" && strings.Count(raw, ".") == 2 {
-					claims, err := jwttoken.ValidateAccessToken(raw, accessSecret)
-					if err == nil && claims != nil && claims.SessionID != "" {
-						ctx := r.Context()
-						ctx = context.WithValue(ctx, constant.CtxClaims.Str(), *claims)
-						ctx = context.WithValue(ctx, constant.CTXUser_ID.Str(), claims.UserID)
-						if claims.ActiveOrgId != "" {
-							ctx = context.WithValue(ctx, constant.CTXCompany_ID.Str(), claims.ActiveOrgId)
-						}
-						r = r.WithContext(ctx)
+				// Step 2: the shared JWT + live-session validation
+				if v, ok := p.validateAccessClaims(r.Context(), raw, accessSecret, true); ok {
+					// Step 3: attach the claims and the session to the request context
+					ctx := r.Context()
+					ctx = humaadapter.WithSession(ctx, v.Session)
+					ctx = humaadapter.WithBearerToken(ctx, v.Token)
+					ctx = context.WithValue(ctx, constant.CtxClaims.Str(), *v.Claims)
+					ctx = context.WithValue(ctx, constant.CTXUser_ID.Str(), v.Claims.UserID)
+					if v.Claims.ActiveOrgId != "" {
+						ctx = context.WithValue(ctx, constant.CTXCompany_ID.Str(), v.Claims.ActiveOrgId)
 					}
+					r = r.WithContext(ctx)
 				}
 			}
 			next.ServeHTTP(w, r)

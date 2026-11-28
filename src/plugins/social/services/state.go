@@ -51,13 +51,23 @@ type StateData struct {
 }
 
 // marshal spreads AdditionalData first so the state fields always win (better-auth's {...additionalData, ...}).
+//
+// Security: the reserved state keys (stateKeys) are dropped from AdditionalData before the overlay. The typed
+// fields ErrorURL, NewUserURL, Link and RequestSignUp are omitempty, so without this a client key with the same
+// name survived when the server left the field empty (e.g. additionalData.link on a sign-in forged the link
+// target, and additionalData.errorURL skipped the trusted-origin check). better-auth writes
+// {...additionalData, link: undefined, ...}, which drops those keys from the JSON too, so for legitimate
+// states the payload is unchanged.
 func (d *StateData) marshal() (string, error) {
-	// Step 1: the additional data
+	// Step 1: the additional data, without any reserved state key
 	out := map[string]any{}
 	for k, v := range d.AdditionalData {
+		if stateKeys[k] {
+			continue
+		}
 		out[k] = v
 	}
-	// Step 2: overlay the state fields
+	// Step 2: overlay the state fields (authoritative: empty omitempty fields stay absent)
 	raw, err := json.Marshal(d)
 	if err != nil {
 		return "", err
@@ -69,43 +79,84 @@ func (d *StateData) marshal() (string, error) {
 	for k, v := range fields {
 		out[k] = v
 	}
+	// Step 3: encode the merged payload
 	b, err := json.Marshal(out)
 	return string(b), err
 }
 
+// stateKeys are the state fields owned by the server. Client additionalData can never set them.
 var stateKeys = map[string]bool{"callbackURL": true, "codeVerifier": true, "errorURL": true, "newUserURL": true, "link": true, "expiresAt": true, "requestSignUp": true, "oauthState": true}
 
 // parseStateData decodes and validates a payload (better-auth's stateDataSchema).
+//
+// Security: the typed fields are read by their exact key only. encoding/json matches object keys to struct
+// fields case-insensitively, so decoding the whole payload into StateData let an additionalData key such as
+// "LINK" or "ErrorURL" (not a reserved key, so kept by marshal) fill Link / ErrorURL. Keys that differ from a
+// state key only by case stay in AdditionalData, like they do in better-auth.
 func parseStateData(raw string) (*StateData, error) {
-	// Step 1: decode the typed fields
-	var d StateData
-	if err := json.Unmarshal([]byte(raw), &d); err != nil {
-		return nil, err
-	}
-	// Step 2: required fields
-	var all map[string]any
+	// Step 1: decode the payload as a flat object
+	var all map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &all); err != nil {
 		return nil, err
 	}
-	if _, ok := all["callbackURL"].(string); !ok {
-		return nil, errors.New("state: callbackURL is required")
+	if all == nil {
+		return nil, errors.New("state: payload must be an object")
 	}
-	if _, ok := all["codeVerifier"].(string); !ok {
-		return nil, errors.New("state: codeVerifier is required")
-	}
-	if _, ok := all["expiresAt"].(float64); !ok {
-		return nil, errors.New("state: expiresAt is required")
-	}
-	// Step 3: keep the additional data
-	for k, v := range all {
-		if !stateKeys[k] {
-			if d.AdditionalData == nil {
-				d.AdditionalData = map[string]any{}
-			}
-			d.AdditionalData[k] = v
+	// Step 2: decode each typed field from its exact key
+	var d StateData
+	for key, dst := range map[string]any{
+		"callbackURL":   &d.CallbackURL,
+		"codeVerifier":  &d.CodeVerifier,
+		"errorURL":      &d.ErrorURL,
+		"newUserURL":    &d.NewUserURL,
+		"link":          &d.Link,
+		"expiresAt":     &d.ExpiresAt,
+		"requestSignUp": &d.RequestSignUp,
+		"oauthState":    &d.OAuthState,
+	} {
+		v, ok := all[key]
+		if !ok {
+			continue
+		}
+		if err := json.Unmarshal(v, dst); err != nil {
+			return nil, err
 		}
 	}
+	// Step 3: required fields (a JSON string for the URLs and verifier, a number for expiresAt)
+	if !isJSONKind(all["callbackURL"], '"') {
+		return nil, errors.New("state: callbackURL is required")
+	}
+	if !isJSONKind(all["codeVerifier"], '"') {
+		return nil, errors.New("state: codeVerifier is required")
+	}
+	if v := all["expiresAt"]; len(v) == 0 || !(v[0] == '-' || (v[0] >= '0' && v[0] <= '9')) {
+		return nil, errors.New("state: expiresAt is required")
+	}
+	// Step 4: a link must name the user to link to (an empty object is not a link flow)
+	if d.Link != nil && d.Link.UserID == "" {
+		return nil, errors.New("state: link.userId is required")
+	}
+	// Step 5: keep the additional data
+	for k, v := range all {
+		if stateKeys[k] {
+			continue
+		}
+		var val any
+		if err := json.Unmarshal(v, &val); err != nil {
+			return nil, err
+		}
+		if d.AdditionalData == nil {
+			d.AdditionalData = map[string]any{}
+		}
+		d.AdditionalData[k] = val
+	}
 	return &d, nil
+}
+
+// isJSONKind reports whether the raw JSON value starts with the given byte (after json.Unmarshal into a
+// RawMessage there is no leading whitespace).
+func isJSONKind(v json.RawMessage, first byte) bool {
+	return len(v) > 0 && v[0] == first
 }
 
 // StateError is better-auth's StateError: a machine code plus the per-flow error URL when it is known.
@@ -223,6 +274,8 @@ func (s *Service) parseState(ctx context.Context, state string) (*StateData, []h
 		if err != nil {
 			return nil, nil, &StateError{Code: "state_invalid", Message: "State invalid: Failed to decrypt or parse auth state"}
 		}
+		// Step 2a': re-check the redirect targets before any of them is used (even in an error redirect)
+		s.untrustedStateURLs(data)
 		if data.OAuthState == "" || !authcrypto.SecureEqual(data.OAuthState, state) {
 			return nil, nil, &StateError{Code: "state_mismatch", ErrorURL: data.ErrorURL, Message: "State mismatch: OAuth state parameter does not match stored state"}
 		}
@@ -242,6 +295,8 @@ func (s *Service) parseState(ctx context.Context, state string) (*StateData, []h
 			// a schema error is not a StateError upstream, so it maps to internal_server_error
 			return nil, nil, &StateError{Code: "internal_server_error", Message: autherr.Internal(ctx, err).Message}
 		}
+		// Step 2b': re-check the redirect targets before any of them is used (even in an error redirect)
+		s.untrustedStateURLs(data)
 		if data.OAuthState != "" && !authcrypto.SecureEqual(data.OAuthState, state) {
 			return nil, nil, &StateError{Code: "state_mismatch", ErrorURL: data.ErrorURL, Message: "State mismatch: OAuth state parameter does not match stored state"}
 		}
@@ -261,4 +316,21 @@ func (s *Service) parseState(ctx context.Context, state string) (*StateData, []h
 		return nil, cookies, &StateError{Code: "state_mismatch", ErrorURL: data.ErrorURL, Message: "Invalid state: request expired"}
 	}
 	return data, cookies, nil
+}
+
+// untrustedStateURLs clears every redirect target of data that is not a trusted origin (the same CheckURL the
+// handlers apply when the flow starts). It is defense in depth: a state stored before the marshal fix, or a
+// trusted-origins change, must never turn the callback into an open redirect. A cleared ErrorURL / NewUserURL
+// falls back to the default, and a cleared CallbackURL makes the callback fail with no_callback_url.
+func (s *Service) untrustedStateURLs(data *StateData) {
+	// Step 1: nothing to check without a kit (unit tests building a bare Service)
+	if s.kit == nil || data == nil {
+		return
+	}
+	// Step 2: clear each untrusted target
+	for _, u := range []*string{&data.CallbackURL, &data.ErrorURL, &data.NewUserURL} {
+		if *u != "" && !s.kit.IsTrustedURL(*u) {
+			*u = ""
+		}
+	}
 }
