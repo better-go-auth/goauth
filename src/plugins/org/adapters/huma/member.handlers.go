@@ -4,10 +4,9 @@ import (
 	"context"
 	"net/http"
 
-	autherr "github.com/better-go-auth/goauth/src/common/autherr"
 	humatypes "github.com/better-go-auth/goauth/src/common/types"
 	orgdtos "github.com/better-go-auth/goauth/src/plugins/org/dtos"
-	orgmodels "github.com/better-go-auth/goauth/src/plugins/org/models"
+	orgsvc "github.com/better-go-auth/goauth/src/plugins/org/services"
 )
 
 // ─── Member ───────────────────────────────────────────────────────────────────
@@ -56,15 +55,8 @@ func (h *OrgHandler) UpdateMemberRole(ctx context.Context, input *UpdateMemberRo
 		return nil, humatypes.RespondErr(err)
 	}
 	input.Body.OrganizationID = orgID
-	// Step 2: Load target member and guard against demoting owner
-	target, err := h.targetMember(ctx, orgID, input.Body.MemberID)
-	if err != nil {
-		return nil, humatypes.RespondErr(err)
-	}
-	if target.Role == orgmodels.OrgRoleOwner && input.Body.Role != orgmodels.OrgRoleOwner {
-		return nil, humatypes.RespondErr(autherr.New("CANNOT_DEMOTE_OWNER", "Cannot change the owner's role", http.StatusBadRequest))
-	}
-	// Step 3: Update role in service layer
+	// Step 2: Update role in service layer (it checks the target's organization, the role, the
+	// creator-role guard and the last owner, so direct Go callers are guarded the same way)
 	member, err := h.Org.UpdateMemberRole(ctx, input.Body, session.User.ID)
 	if err != nil {
 		return nil, humatypes.RespondErr(err)
@@ -87,15 +79,7 @@ func (h *OrgHandler) RemoveMember(ctx context.Context, input *RemoveMemberInput)
 		}
 		input.Body.MemberID = resolvedID
 	}
-	// Step 3: Load target member and prevent removing owner
-	target, err := h.targetMember(ctx, orgID, input.Body.MemberID)
-	if err != nil {
-		return nil, humatypes.RespondErr(err)
-	}
-	if target.Role == orgmodels.OrgRoleOwner {
-		return nil, humatypes.RespondErr(autherr.New("CANNOT_REMOVE_OWNER", "Cannot remove the organization owner", http.StatusBadRequest))
-	}
-	// Step 4: Remove member via service layer
+	// Step 3: Remove member via service layer (it checks the target's organization and protects owners)
 	if err := h.Org.RemoveMember(ctx, input.Body, sessionResp.User.ID); err != nil {
 		return nil, humatypes.RespondErr(err)
 	}
@@ -111,7 +95,7 @@ func (h *OrgHandler) LeaveOrganization(ctx context.Context, input *LeaveOrgInput
 	}
 
 	// Step 2: Leave organization via service layer (blocks sole owner and clears active org if matched)
-	if err := h.Org.LeaveOrganization(ctx, input.Body.OrganizationID, sessionResp.User.ID, sessionResp.Session.ID); err != nil {
+	if err := h.Org.LeaveOrganization(ctx, input.Body.OrganizationID, sessionResp.User.ID, orgsvc.SessionRef(sessionResp)); err != nil {
 		return nil, humatypes.RespondErr(err)
 	}
 	return humatypes.SuccessRes(http.StatusOK), nil

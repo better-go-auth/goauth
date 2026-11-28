@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"gorm.io/gorm"
 
@@ -28,9 +29,25 @@ func (r *MemberRepo) CreateMember(ctx context.Context, member *models.Member) (*
 		member.ID = coremodels.NewID()
 	}
 	if err := getDB(ctx, r.db).Create(member).Error; err != nil {
+		// the unique (organizationId, userId) index rejected a second membership
+		if isUniqueViolation(err) {
+			return nil, fmt.Errorf("gorm/member: create: %w: %w", orgrepo.ErrDuplicateMember, err)
+		}
 		return nil, fmt.Errorf("gorm/member: create: %w", err)
 	}
 	return member, nil
+}
+
+// isUniqueViolation reports whether err is a unique-constraint violation (GORM's translated
+// ErrDuplicatedKey, or the SQLite / Postgres / MySQL driver message when TranslateError is off).
+func isUniqueViolation(err error) bool {
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unique constraint") || // SQLite, Postgres ("violates unique constraint")
+		strings.Contains(msg, "duplicate key") || // Postgres
+		strings.Contains(msg, "duplicate entry") // MySQL
 }
 
 func (r *MemberRepo) GetMemberByOrgAndUser(ctx context.Context, orgID, userID string) (*models.Member, error) {

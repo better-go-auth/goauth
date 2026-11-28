@@ -89,4 +89,14 @@ var (
 	ErrRoleNameIsAlreadyTaken       = errors.New("ROLE_NAME_IS_ALREADY_TAKEN", "That role name is already taken", http.StatusBadRequest)
 	ErrCannotDeleteAPreDefinedRole  = errors.New("CANNOT_DELETE_A_PRE_DEFINED_ROLE", "Cannot delete a pre-defined role", http.StatusBadRequest)
 	ErrRoleIsAssignedToMembers      = errors.New("ROLE_IS_ASSIGNED_TO_MEMBERS", "Cannot delete a role that is assigned to members. Please reassign the members to a different role first", http.StatusBadRequest)
+
+	// better-auth organization member / invitation error codes (creator-role protection)
+	ErrNotAllowedToUpdateThisMember = errors.New("YOU_ARE_NOT_ALLOWED_TO_UPDATE_THIS_MEMBER", "You are not allowed to update this member", http.StatusForbidden)
+	ErrNotAllowedToInviteWithRole   = errors.New("YOU_ARE_NOT_ALLOWED_TO_INVITE_USER_WITH_THIS_ROLE", "You are not allowed to invite a user with this role", http.StatusForbidden)
+	ErrNotAllowedToInviteUsers      = errors.New("YOU_ARE_NOT_ALLOWED_TO_INVITE_USERS_TO_THIS_ORGANIZATION", "You are not allowed to invite users to this organization", http.StatusForbidden)
+	ErrCannotLeaveWithoutOwner      = errors.New("YOU_CANNOT_LEAVE_THE_ORGANIZATION_WITHOUT_AN_OWNER", "You cannot leave the organization without an owner", http.StatusBadRequest)
+
+	// goauth member / invitation error codes
+	ErrCannotRemoveOwner     = errors.New("CANNOT_REMOVE_OWNER", "Cannot remove the organization owner", http.StatusBadRequest)
+	ErrInvitationAlreadyUsed = errors.New("INVITATION_ALREADY_USED", "This invitation has already been used", http.StatusBadRequest)
 )

@@ -3,8 +3,8 @@ package orgsvc
 
 import (
 	"context"
+	"fmt"
 
-	"github.com/better-go-auth/goauth/src/app/repository/repo_interfaces"
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
 	"github.com/better-go-auth/goauth/src/config"
 	coremodels "github.com/better-go-auth/goauth/src/models"
@@ -35,12 +35,10 @@ func (s *OrgService) CreateTeam(ctx context.Context, input dtos.CreateTeamInput,
 	}
 	org, _ := s.orgRepo.GetOrgByID(ctx, input.OrganizationID)
 
-	// Step 4: Check maximum teams limit
+	// Step 4: Resolve maximum teams limit (counted inside the insert's transaction, Step 6)
+	maxTeams := 0
 	if s.Config.Teams.MaximumTeams != nil {
-		_, total, err := s.teamRepo.ListTeamsByOrgID(ctx, input.OrganizationID, models.Pagination{})
-		if err == nil && int(total) >= *s.Config.Teams.MaximumTeams {
-			return nil, orgerrors.ErrMaximumTeamsReached
-		}
+		maxTeams = *s.Config.Teams.MaximumTeams
 	}
 	if s.Config.Teams.MaximumTeamsFn != nil {
 		max, err := s.Config.Teams.MaximumTeamsFn(ctx, orgconfig.TeamLimitData{
@@ -50,13 +48,12 @@ func (s *OrgService) CreateTeam(ctx context.Context, input dtos.CreateTeamInput,
 		if err != nil {
 			return nil, err
 		}
-		if max > 0 {
-			_, total, err := s.teamRepo.ListTeamsByOrgID(ctx, input.OrganizationID, models.Pagination{})
-			if err == nil && int(total) >= max {
-				return nil, orgerrors.ErrMaximumTeamsReached
-			}
+		// both limits apply: keep the stricter one
+		if max > 0 && (s.Config.Teams.MaximumTeams == nil || max < maxTeams) {
+			maxTeams = max
 		}
 	}
+	checkTeams := s.Config.Teams.MaximumTeams != nil || maxTeams > 0
 
 	// Step 5: Execute beforeCreateTeam lifecycle hook if configured
 	if s.Config.OrganizationHooks.BeforeCreateTeam != nil {
@@ -74,14 +71,32 @@ func (s *OrgService) CreateTeam(ctx context.Context, input dtos.CreateTeamInput,
 		}
 	}
 
-	// Step 6: Construct and persist new team
+	// Step 6: Construct and persist new team; the limit count and the insert share a transaction with the
+	// organization locked, and a failing count is an error (fail closed)
 	now := coremodels.TimeNow()
 	team := &models.Team{
 		Base:           coremodels.Base{ID: coremodels.NewID(), CreatedAt: now, UpdatedAt: now},
 		Name:           input.Name,
 		OrganizationID: input.OrganizationID,
 	}
-	created, err := s.teamRepo.CreateTeam(ctx, team)
+	var created *models.Team
+	err := s.transaction(ctx, func(txCtx context.Context) error {
+		if checkTeams {
+			if err := s.lockOrg(txCtx, input.OrganizationID); err != nil {
+				return err
+			}
+			_, total, err := s.teamRepo.ListTeamsByOrgID(txCtx, input.OrganizationID, models.Pagination{Limit: 1})
+			if err != nil {
+				return fmt.Errorf("orgsvc: count teams: %w", err)
+			}
+			if int(total) >= maxTeams {
+				return orgerrors.ErrMaximumTeamsReached
+			}
+		}
+		var err error
+		created, err = s.teamRepo.CreateTeam(txCtx, team)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -192,10 +207,13 @@ func (s *OrgService) DeleteTeam(ctx context.Context, input dtos.DeleteTeamInput,
 		return autherr.ErrForbidden
 	}
 
-	// Step 4: Check if removing all teams is prohibited
+	// Step 4: Check if removing all teams is prohibited (a failing count is an error, never "allowed")
 	if !s.Config.Teams.AllowRemovingAllTeams {
-		_, total, err := s.teamRepo.ListTeamsByOrgID(ctx, team.OrganizationID, models.Pagination{})
-		if err == nil && total <= 1 {
+		_, total, err := s.teamRepo.ListTeamsByOrgID(ctx, team.OrganizationID, models.Pagination{Limit: 1})
+		if err != nil {
+			return fmt.Errorf("orgsvc: count teams: %w", err)
+		}
+		if total <= 1 {
 			return orgerrors.ErrCannotRemoveAllTeams
 		}
 	}
@@ -284,12 +302,10 @@ func (s *OrgService) AddTeamMember(ctx context.Context, input dtos.AddTeamMember
 	}
 	org, _ := s.orgRepo.GetOrgByID(ctx, team.OrganizationID)
 
-	// Step 7: Check maximum members per team limit
+	// Step 7: Resolve maximum members per team limit (counted inside the insert's transaction, Step 9)
+	maxMembers := 0
 	if s.Config.Teams.MaximumMembersPerTeam != nil {
-		_, count, err := s.teamMemberRepo.ListMembersByTeamID(ctx, input.TeamID, models.Pagination{})
-		if err == nil && int(count) >= *s.Config.Teams.MaximumMembersPerTeam {
-			return nil, orgerrors.ErrMaximumTeamMembersReached
-		}
+		maxMembers = *s.Config.Teams.MaximumMembersPerTeam
 	}
 	if s.Config.Teams.MaximumMembersPerTeamFn != nil {
 		max, err := s.Config.Teams.MaximumMembersPerTeamFn(ctx, orgconfig.TeamMemberLimitData{
@@ -300,13 +316,12 @@ func (s *OrgService) AddTeamMember(ctx context.Context, input dtos.AddTeamMember
 		if err != nil {
 			return nil, err
 		}
-		if max > 0 {
-			_, count, err := s.teamMemberRepo.ListMembersByTeamID(ctx, input.TeamID, models.Pagination{})
-			if err == nil && int(count) >= max {
-				return nil, orgerrors.ErrMaximumTeamMembersReached
-			}
+		// both limits apply: keep the stricter one
+		if max > 0 && (s.Config.Teams.MaximumMembersPerTeam == nil || max < maxMembers) {
+			maxMembers = max
 		}
 	}
+	checkMembers := s.Config.Teams.MaximumMembersPerTeam != nil || maxMembers > 0
 
 	// Step 8: Execute beforeAddTeamMember lifecycle hook if configured
 	if s.Config.OrganizationHooks.BeforeAddTeamMember != nil {
@@ -325,14 +340,32 @@ func (s *OrgService) AddTeamMember(ctx context.Context, input dtos.AddTeamMember
 		}
 	}
 
-	// Step 9: Construct and persist new team member
+	// Step 9: Construct and persist new team member; the limit count and the insert share a transaction
+	// with the organization locked, and a failing count is an error (fail closed)
 	now := coremodels.TimeNow()
 	tm := &models.TeamMember{
 		Base:   coremodels.Base{ID: coremodels.NewID(), CreatedAt: now, UpdatedAt: now},
 		TeamID: input.TeamID,
 		UserID: input.UserID,
 	}
-	created, err := s.teamMemberRepo.CreateTeamMember(ctx, tm)
+	var created *models.TeamMember
+	err = s.transaction(ctx, func(txCtx context.Context) error {
+		if checkMembers {
+			if err := s.lockOrg(txCtx, team.OrganizationID); err != nil {
+				return err
+			}
+			_, count, err := s.teamMemberRepo.ListMembersByTeamID(txCtx, input.TeamID, models.Pagination{Limit: 1})
+			if err != nil {
+				return fmt.Errorf("orgsvc: count team members: %w", err)
+			}
+			if int(count) >= maxMembers {
+				return orgerrors.ErrMaximumTeamMembersReached
+			}
+		}
+		var err error
+		created, err = s.teamMemberRepo.CreateTeamMember(txCtx, tm)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -430,14 +463,22 @@ func (s *OrgService) ListTeamMembers(ctx context.Context, teamID string, request
 	return s.teamMemberRepo.ListMembersByTeamID(ctx, teamID, pagi)
 }
 
+// SetActiveTeam sets (or clears) the session's active team. sessionID is the session token (required for
+// sessions kept only in secondary storage) or the session id. The caller must be a member of the team's
+// organization and of the team.
 func (s *OrgService) SetActiveTeam(ctx context.Context, sessionID string, teamID *string, userID string) (*authdtos.SessionWithUser, error) {
+	// Step 1: Verify teams are enabled
 	if !s.TeamsEnabled() {
 		return nil, orgerrors.ErrTeamsDisabled
 	}
+	// Step 2: A team must exist, the caller must belong to its organization and to the team
 	if teamID != nil && *teamID != "" {
 		team, err := s.teamRepo.GetTeamByID(ctx, *teamID)
 		if err != nil || team == nil {
 			return nil, orgerrors.ErrTeamNotFound
+		}
+		if m, err := s.memberRepo.GetMemberByOrgAndUser(ctx, team.OrganizationID, userID); err != nil || m == nil {
+			return nil, autherr.ErrForbidden
 		}
 		tm, err := s.teamMemberRepo.GetTeamMember(ctx, *teamID, userID)
 		if err != nil || tm == nil {
@@ -448,22 +489,11 @@ func (s *OrgService) SetActiveTeam(ctx context.Context, sessionID string, teamID
 		return nil, autherr.New("INTERNAL_ERROR", "session manager not available", 500)
 	}
 
+	// Step 3: Update the caller's own session
 	patch := config.SessionPatch{ActiveTeamID: teamID}
 	var updatedSession *authdtos.SessionWithUser
-	if sRepo, ok := s.userRepo.(repo_interfaces.ISessionRepo); ok && sessionID != "" {
-		dbSess, err := sRepo.FindSessionByID(ctx, sessionID)
-		if err == nil && dbSess != nil {
-			sw, err := s.sessionMgr.Get(ctx, dbSess.Token)
-			if err == nil && sw != nil {
-				updatedSession, _ = s.sessionMgr.UpdatePatch(ctx, sw, patch)
-			}
-		}
-	}
-	if updatedSession == nil && sessionID != "" {
-		sw, err := s.sessionMgr.Get(ctx, sessionID)
-		if err == nil && sw != nil {
-			updatedSession, _ = s.sessionMgr.UpdatePatch(ctx, sw, patch)
-		}
+	if sw := s.loadSession(ctx, sessionID, userID); sw != nil {
+		updatedSession, _ = s.sessionMgr.UpdatePatch(ctx, sw, patch)
 	}
 	if updatedSession == nil {
 		return nil, autherr.ErrInvalidToken

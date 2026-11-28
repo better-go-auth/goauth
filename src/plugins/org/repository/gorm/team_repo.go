@@ -6,7 +6,9 @@ import (
 	"fmt"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
+	"github.com/better-go-auth/goauth/src/common/gormutil"
 	coremodels "github.com/better-go-auth/goauth/src/models"
 	"github.com/better-go-auth/goauth/src/plugins/org/models"
 	orgrepo "github.com/better-go-auth/goauth/src/plugins/org/repository"
@@ -134,6 +136,27 @@ func (r *TeamMemberRepo) DeleteTeamMembersByUserID(ctx context.Context, userID s
 	}
 	if err := getDB(ctx, r.db).Where(&models.TeamMember{UserID: userID}, "UserID").Delete(&models.TeamMember{}).Error; err != nil {
 		return fmt.Errorf("gorm/team-member: delete by user: %w", err)
+	}
+	return nil
+}
+
+var _ orgrepo.IOrgTeamMembersCleaner = (*TeamMemberRepo)(nil)
+
+// DeleteTeamMembersByOrgAndUser removes userID from every team of orgID (leave / remove member cleanup).
+func (r *TeamMemberRepo) DeleteTeamMembersByOrgAndUser(ctx context.Context, orgID, userID string) error {
+	if orgID == "" || userID == "" {
+		return nil
+	}
+	db := getDB(ctx, r.db)
+	teamIDs := db.Session(&gorm.Session{NewDB: true}).
+		Model(&models.Team{}).
+		Select(gormutil.Col(r.db, &models.Team{}, "ID").Name).
+		Where(&models.Team{OrganizationID: orgID}, "OrganizationID")
+	if err := db.
+		Where(&models.TeamMember{UserID: userID}, "UserID").
+		Where(clause.Expr{SQL: "? IN (?)", Vars: []any{gormutil.Col(r.db, &models.TeamMember{}, "TeamID"), teamIDs}}).
+		Delete(&models.TeamMember{}).Error; err != nil {
+		return fmt.Errorf("gorm/team-member: delete by org and user: %w", err)
 	}
 	return nil
 }

@@ -75,6 +75,21 @@ func (r *InvitationRepo) UpdateInvitation(ctx context.Context, id string, data m
 	return r.GetInvitationByID(ctx, id)
 }
 
+var _ orgrepo.IInvitationStatusUpdater = (*InvitationRepo)(nil)
+
+// UpdateInvitationIfStatus applies data only while the invitation still has status from
+// (UPDATE ... WHERE id = ? AND status = ?) and reports whether the row changed.
+func (r *InvitationRepo) UpdateInvitationIfStatus(ctx context.Context, id string, from models.InvitationStatus, data map[string]interface{}) (bool, error) {
+	result := getDB(ctx, r.db).
+		Model(&models.Invitation{}).
+		Where(&models.Invitation{Base: coremodels.Base{ID: id}, Status: from}, "ID", "Status").
+		Updates(data)
+	if result.Error != nil {
+		return false, fmt.Errorf("gorm/invitation: conditional update: %w", result.Error)
+	}
+	return result.RowsAffected > 0, nil
+}
+
 func (r *InvitationRepo) DeleteInvitationByID(ctx context.Context, id string) error {
 	if err := getDB(ctx, r.db).Where(invitationByID(id), "ID").Delete(&models.Invitation{}).Error; err != nil {
 		return fmt.Errorf("gorm/invitation: delete: %w", err)

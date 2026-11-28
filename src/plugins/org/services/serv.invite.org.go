@@ -3,6 +3,7 @@ package orgsvc
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/better-go-auth/goauth/src/plugins/org/dtos"
 	"github.com/better-go-auth/goauth/src/plugins/org/models"
 	orgerrors "github.com/better-go-auth/goauth/src/plugins/org/org-errors"
+	orgrepo "github.com/better-go-auth/goauth/src/plugins/org/repository"
 )
 
 // ─── Invitations ─────────────────────────────────────────────────────────────
@@ -54,49 +56,40 @@ func (s *OrgService) InviteMember(ctx context.Context, inviterID string, input d
 		}
 	}
 
-	// Step 4: Check organization membership limit
-	_, memberCount, err := s.memberRepo.ListMembersByOrgID(ctx, input.OrganizationID, models.Pagination{})
-	if err == nil {
-		limit := 100 // default 100
-		if s.Config.MembershipLimit != nil {
-			limit = *s.Config.MembershipLimit
-		}
-		if s.Config.MembershipLimitFn != nil {
-			fnLimit, err := s.Config.MembershipLimitFn(ctx, inviterUser, org)
-			if err != nil {
-				return nil, err
-			}
-			limit = fnLimit
-		}
-		if limit > 0 && int(memberCount) >= limit {
-			return nil, orgerrors.ErrMembershipLimitReached
-		}
+	// Step 3b: The inviter must be a member allowed to invite (also for direct Go callers)
+	if inviterMember != nil && inviterMember.OrganizationID != input.OrganizationID {
+		// the hook moved the invitation to another organization
+		inviterMember, _ = s.memberRepo.GetMemberByOrgAndUser(ctx, input.OrganizationID, inviterID)
+	}
+	if inviterMember == nil {
+		return nil, orgerrors.ErrNotAMemberOfThisOrganization
+	}
+	if !s.isOrgAdmin(ctx, input.OrganizationID, inviterID, "invitation", "create") {
+		return nil, orgerrors.ErrNotAllowedToInviteUsers
 	}
 
-	// Step 5: Check pending invitation limit (matches Better Auth findPendingInvitations)
-	invCount, err := s.inviteRepo.CountPendingInvitationsByOrgID(ctx, input.OrganizationID)
-	if err == nil {
-		limit := 100 // default 100
-		if s.Config.InvitationLimit != nil {
-			limit = *s.Config.InvitationLimit
-		}
-		if s.Config.InvitationLimitFn != nil {
-			fnLimit, err := s.Config.InvitationLimitFn(ctx, orgconfig.InvitationLimitData{
-				User:         inviterUser,
-				Organization: org,
-				Member:       inviterMember,
-			})
-			if err != nil {
-				return nil, err
-			}
-			limit = fnLimit
-		}
-		if limit > 0 && int(invCount) >= limit {
-			return nil, orgerrors.ErrInvitationLimitReached
-		}
+	// Step 3c: The role must exist, and only creator-role holders may invite with the creator role (N3)
+	if err := s.validateRoles(ctx, input.OrganizationID, string(input.Role)); err != nil {
+		return nil, err
+	}
+	if err := s.checkRoleAssignment(inviterMember, nil, string(input.Role), orgerrors.ErrNotAllowedToInviteWithRole); err != nil {
+		return nil, err
 	}
 
-	// Step 6: Check if user is already a member
+	// Step 3d: A team must belong to this organization (no cross-tenant team injection)
+	var teamID *string
+	if s.TeamsEnabled() && input.TeamID != nil && *input.TeamID != "" {
+		if s.teamRepo == nil {
+			return nil, orgerrors.ErrTeamNotFound
+		}
+		team, err := s.teamRepo.GetTeamByID(ctx, *input.TeamID)
+		if err != nil || team == nil || team.OrganizationID != input.OrganizationID {
+			return nil, orgerrors.ErrTeamNotFound
+		}
+		teamID = input.TeamID
+	}
+
+	// Step 4: Check if user is already a member
 	user, _ := s.userRepo.FindUserByEmail(ctx, strings.ToLower(input.Email))
 	if user != nil {
 		if m, err := s.memberRepo.GetMemberByOrgAndUser(ctx, input.OrganizationID, user.ID); err == nil && m != nil {
@@ -104,9 +97,45 @@ func (s *OrgService) InviteMember(ctx context.Context, inviterID string, input d
 		}
 	}
 
-	// Step 7: Handle existing pending invitation according to CancelPendingInvitationsOnReInvite
+	// Step 5: Limits, re-invite handling and insert run in one transaction with the organization locked
 	var created *models.Invitation
-	err = s.txManager.Transaction(ctx, func(txCtx context.Context) error {
+	err = s.transaction(ctx, func(txCtx context.Context) error {
+		if err := s.lockOrg(txCtx, input.OrganizationID); err != nil {
+			return err
+		}
+
+		// Step 5a: Check organization membership limit (a failing count is an error, never "no limit")
+		if err := s.checkMembershipLimit(txCtx, inviterUser, org); err != nil {
+			return err
+		}
+
+		// Step 5b: Check pending invitation limit (matches Better Auth findPendingInvitations)
+		invLimit := defaultOrgLimit
+		if s.Config.InvitationLimit != nil {
+			invLimit = *s.Config.InvitationLimit
+		}
+		if s.Config.InvitationLimitFn != nil {
+			fnLimit, err := s.Config.InvitationLimitFn(txCtx, orgconfig.InvitationLimitData{
+				User:         inviterUser,
+				Organization: org,
+				Member:       inviterMember,
+			})
+			if err != nil {
+				return err
+			}
+			invLimit = fnLimit
+		}
+		if invLimit > 0 {
+			invCount, err := s.inviteRepo.CountPendingInvitationsByOrgID(txCtx, input.OrganizationID)
+			if err != nil {
+				return fmt.Errorf("orgsvc: count pending invitations: %w", err)
+			}
+			if int(invCount) >= invLimit {
+				return orgerrors.ErrInvitationLimitReached
+			}
+		}
+
+		// Step 6: Handle existing pending invitation according to CancelPendingInvitationsOnReInvite
 		if existing, err := s.inviteRepo.GetInvitationByOrgAndEmail(txCtx, input.OrganizationID, input.Email); err == nil && existing != nil && existing.Status == models.InvitationPending {
 			cancelOnReInvite := false
 			if s.Config.CancelPendingInvitationsOnReInvite != nil {
@@ -122,17 +151,14 @@ func (s *OrgService) InviteMember(ctx context.Context, inviterID string, input d
 			}
 		}
 
-		// Step 8: Calculate expiration duration using InvitationExpiresIn (default 48 hours)
+		// Step 7: Calculate expiration duration using InvitationExpiresIn (default 48 hours)
 		expiresIn := 48 * time.Hour
 		if s.Config.InvitationExpiresIn > 0 {
 			expiresIn = s.Config.InvitationExpiresIn
 		}
 
+		// Step 8: Persist the invitation
 		now := time.Now().UTC()
-		var teamID *string
-		if s.TeamsEnabled() && input.TeamID != nil && *input.TeamID != "" {
-			teamID = input.TeamID
-		}
 		inv := &models.Invitation{
 			Base:           coremodels.Base{ID: coremodels.NewID(), CreatedAt: now, UpdatedAt: now},
 			OrganizationID: input.OrganizationID,
@@ -238,7 +264,7 @@ func (s *OrgService) AcceptInvitation(ctx context.Context, invitationID, userID 
 		return orgerrors.ErrInvitationNotFound
 	}
 	if inv.Status != models.InvitationPending {
-		return autherr.New("INVITATION_ALREADY_USED", "This invitation has already been used", 400)
+		return orgerrors.ErrInvitationAlreadyUsed
 	}
 	if time.Now().After(inv.ExpiresAt) {
 		return orgerrors.ErrInvitationExpired
@@ -246,7 +272,7 @@ func (s *OrgService) AcceptInvitation(ctx context.Context, invitationID, userID 
 
 	// Step 2: Fetch accepting user and verify email
 	user, err := s.userRepo.FindUserByID(ctx, userID)
-	if err != nil {
+	if err != nil || user == nil {
 		return autherr.ErrUserNotFound
 	}
 	if user.Email == "" || !strings.EqualFold(user.Email, inv.Email) {
@@ -258,32 +284,30 @@ func (s *OrgService) AcceptInvitation(ctx context.Context, invitationID, userID 
 		return orgerrors.ErrEmailVerificationRequired
 	}
 
-	// Step 4: Fetch organization details
+	// Step 4: Fetch organization details (only active organizations admit members)
 	org, err := s.orgRepo.GetOrgByID(ctx, inv.OrganizationID)
 	if err != nil || org == nil {
 		return orgerrors.ErrOrgNotFound
 	}
+	switch org.Status {
+	case models.OrgStatusPending:
+		return orgerrors.ErrOrgPending
+	case models.OrgStatusSuspended:
+		return orgerrors.ErrOrgSuspended
+	case models.OrgStatusInactive:
+		return orgerrors.ErrOrgNotActive
+	}
 
-	// Step 5: Check membership limit before admitting new member
-	_, memberCount, err := s.memberRepo.ListMembersByOrgID(ctx, inv.OrganizationID, models.Pagination{})
-	if err == nil {
-		limit := 100
-		if s.Config.MembershipLimit != nil {
-			limit = *s.Config.MembershipLimit
-		}
-		if s.Config.MembershipLimitFn != nil {
-			fnLimit, err := s.Config.MembershipLimitFn(ctx, user, org)
-			if err != nil {
-				return err
-			}
-			limit = fnLimit
-		}
-		if limit > 0 && int(memberCount) >= limit {
-			return orgerrors.ErrMembershipLimitReached
+	// Step 4b: A creator-role invitation is honoured only while its inviter still holds the creator role
+	// (invitations created before the invite-time guard existed could carry an escalation)
+	if s.isCreator(string(inv.Role)) {
+		inviter, err := s.memberRepo.GetMemberByOrgAndUser(ctx, inv.OrganizationID, inv.InviterID)
+		if err != nil || inviter == nil || !s.isCreator(string(inviter.Role)) {
+			return orgerrors.ErrNotAllowedToInviteWithRole
 		}
 	}
 
-	// Step 6: Execute beforeAcceptInvitation lifecycle hook if configured
+	// Step 5: Execute beforeAcceptInvitation lifecycle hook if configured
 	if s.Config.OrganizationHooks.BeforeAcceptInvitation != nil {
 		if err := s.Config.OrganizationHooks.BeforeAcceptInvitation(ctx, orgconfig.BeforeAcceptInvitationData{
 			Invitation:   inv,
@@ -294,7 +318,7 @@ func (s *OrgService) AcceptInvitation(ctx context.Context, invitationID, userID 
 		}
 	}
 
-	// Step 7: Prepare member record and execute beforeAddMember hook if configured
+	// Step 6: Prepare member record and execute beforeAddMember hook if configured
 	now := time.Now().UTC()
 	member := &models.Member{
 		Base:           coremodels.Base{ID: coremodels.NewID(), CreatedAt: now, UpdatedAt: now},
@@ -316,34 +340,56 @@ func (s *OrgService) AcceptInvitation(ctx context.Context, invitationID, userID 
 		}
 	}
 
-	// Step 8: Add member and update invitation status inside a transaction
+	// Step 7: Claim the invitation, check the limit and add the member inside one transaction
 	var createdMember *models.Member
-	err = s.txManager.Transaction(ctx, func(txCtx context.Context) error {
+	err = s.transaction(ctx, func(txCtx context.Context) error {
+		// Step 7a: Lock the organization so the membership count and the insert are not interleaved
+		if err := s.lockOrg(txCtx, inv.OrganizationID); err != nil {
+			return err
+		}
+
+		// Step 7b: Move the invitation pending -> accepted; a concurrent accept that got there first wins
+		if err := s.claimInvitation(txCtx, invitationID, userID); err != nil {
+			return err
+		}
+
+		// Step 7c: One membership per user and organization
+		if m, err := s.memberRepo.GetMemberByOrgAndUser(txCtx, inv.OrganizationID, userID); err == nil && m != nil {
+			return orgerrors.ErrAlreadyMember
+		}
+
+		// Step 7d: Check membership limit before admitting new member (fails closed on count errors)
+		if err := s.checkMembershipLimit(txCtx, user, org); err != nil {
+			return err
+		}
+
+		// Step 7e: Add the member (the unique member index catches a race the check above missed)
 		var err error
 		createdMember, err = s.memberRepo.CreateMember(txCtx, member)
 		if err != nil {
+			if isDuplicateMember(err) {
+				return orgerrors.ErrAlreadyMember
+			}
 			return fmt.Errorf("orgsvc: add member on accept: %w", err)
 		}
 
-		// Step 8b: If invitation includes a TeamID and teams are enabled, add member to that team
-		if s.TeamsEnabled() && inv.TeamID != nil && *inv.TeamID != "" && s.teamMemberRepo != nil {
+		// Step 7f: If invitation includes a TeamID and teams are enabled, add member to that team
+		// (only a team of this organization; errors abort the transaction instead of being dropped)
+		if s.TeamsEnabled() && inv.TeamID != nil && *inv.TeamID != "" && s.teamMemberRepo != nil && s.teamRepo != nil {
+			team, err := s.teamRepo.GetTeamByID(txCtx, *inv.TeamID)
+			if err != nil || team == nil || team.OrganizationID != inv.OrganizationID {
+				slog.WarnContext(ctx, "orgsvc: invitation team is missing or belongs to another organization; member added without it",
+					"invitationId", inv.ID, "teamId", *inv.TeamID)
+				return nil
+			}
 			tmNow := time.Now().UTC()
-			_, _ = s.teamMemberRepo.CreateTeamMember(txCtx, &models.TeamMember{
+			if _, err := s.teamMemberRepo.CreateTeamMember(txCtx, &models.TeamMember{
 				Base:   coremodels.Base{ID: coremodels.NewID(), CreatedAt: tmNow, UpdatedAt: tmNow},
 				TeamID: *inv.TeamID,
 				UserID: userID,
-			})
-		}
-
-		// Update invitation status
-		acceptedAt := time.Now().UTC()
-		_, err = s.inviteRepo.UpdateInvitation(txCtx, invitationID, map[string]interface{}{
-			"Status":       string(models.InvitationAccepted),
-			"AcceptedByID": userID,
-			"AcceptedAt":   acceptedAt,
-		})
-		if err != nil {
-			return fmt.Errorf("orgsvc: update invitation status: %w", err)
+			}); err != nil {
+				return fmt.Errorf("orgsvc: add team member on accept: %w", err)
+			}
 		}
 		return nil
 	})
@@ -351,7 +397,7 @@ func (s *OrgService) AcceptInvitation(ctx context.Context, invitationID, userID 
 		return err
 	}
 
-	// Step 9: Execute afterAddMember lifecycle hook if configured
+	// Step 8: Execute afterAddMember lifecycle hook if configured
 	if s.Config.OrganizationHooks.AfterAddMember != nil {
 		_ = s.Config.OrganizationHooks.AfterAddMember(ctx, orgconfig.AfterAddMemberData{
 			Member:       createdMember,
@@ -360,7 +406,7 @@ func (s *OrgService) AcceptInvitation(ctx context.Context, invitationID, userID 
 		})
 	}
 
-	// Step 10: Execute afterAcceptInvitation lifecycle hook if configured
+	// Step 9: Execute afterAcceptInvitation lifecycle hook if configured
 	if s.Config.OrganizationHooks.AfterAcceptInvitation != nil {
 		_ = s.Config.OrganizationHooks.AfterAcceptInvitation(ctx, orgconfig.AfterAcceptInvitationData{
 			Invitation:   inv,
@@ -370,6 +416,40 @@ func (s *OrgService) AcceptInvitation(ctx context.Context, invitationID, userID 
 		})
 	}
 
+	return nil
+}
+
+// claimInvitation atomically moves invitationID from pending to accepted inside the transaction in ctx
+// (UPDATE ... WHERE id = ? AND status = 'pending'); it fails with INVITATION_ALREADY_USED when no row changed.
+func (s *OrgService) claimInvitation(ctx context.Context, invitationID, userID string) error {
+	// Step 1: the accepted fields
+	data := map[string]interface{}{
+		"Status":       string(models.InvitationAccepted),
+		"AcceptedByID": userID,
+		"AcceptedAt":   time.Now().UTC(),
+	}
+	// Step 2: conditional update when the repository supports it
+	if u, ok := s.inviteRepo.(orgrepo.IInvitationStatusUpdater); ok {
+		changed, err := u.UpdateInvitationIfStatus(ctx, invitationID, models.InvitationPending, data)
+		if err != nil {
+			return fmt.Errorf("orgsvc: update invitation status: %w", err)
+		}
+		if !changed {
+			return orgerrors.ErrInvitationAlreadyUsed
+		}
+		return nil
+	}
+	// Step 3: fallback: re-read inside the transaction, then update
+	current, err := s.inviteRepo.GetInvitationByID(ctx, invitationID)
+	if err != nil || current == nil {
+		return orgerrors.ErrInvitationNotFound
+	}
+	if current.Status != models.InvitationPending {
+		return orgerrors.ErrInvitationAlreadyUsed
+	}
+	if _, err := s.inviteRepo.UpdateInvitation(ctx, invitationID, data); err != nil {
+		return fmt.Errorf("orgsvc: update invitation status: %w", err)
+	}
 	return nil
 }
 

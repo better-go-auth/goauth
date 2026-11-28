@@ -46,24 +46,20 @@ func (s *OrgService) CreateRoleWithOps(ctx context.Context, orgID, role string, 
 		return nil, orgerrors.ErrNotAllowedToCreateRole
 	}
 
-	// Step 4: Check maximum roles per organization limit if configured
+	// Step 4: Resolve maximum roles per organization limit if configured (counted inside the insert's
+	// transaction, Step 10; both limits apply, the stricter wins)
+	maxRoles, checkRoles := 0, false
 	if s.Config.DynamicAccessControl != nil {
 		if s.Config.DynamicAccessControl.MaximumRolesPerOrganization != nil {
-			roles, err := s.orgRoleRepo.ListRolesByOrgID(ctx, orgID)
-			if err == nil && len(roles) >= *s.Config.DynamicAccessControl.MaximumRolesPerOrganization {
-				return nil, orgerrors.ErrMaximumRolesReached
-			}
+			maxRoles, checkRoles = *s.Config.DynamicAccessControl.MaximumRolesPerOrganization, true
 		}
 		if s.Config.DynamicAccessControl.MaximumRolesPerOrganizationFn != nil {
-			maxRoles, err := s.Config.DynamicAccessControl.MaximumRolesPerOrganizationFn(ctx, orgID)
+			fnMax, err := s.Config.DynamicAccessControl.MaximumRolesPerOrganizationFn(ctx, orgID)
 			if err != nil {
 				return nil, err
 			}
-			if maxRoles > 0 {
-				roles, err := s.orgRoleRepo.ListRolesByOrgID(ctx, orgID)
-				if err == nil && len(roles) >= maxRoles {
-					return nil, orgerrors.ErrMaximumRolesReached
-				}
+			if fnMax > 0 && (!checkRoles || fnMax < maxRoles) {
+				maxRoles, checkRoles = fnMax, true
 			}
 		}
 	}
@@ -102,8 +98,26 @@ func (s *OrgService) CreateRoleWithOps(ctx context.Context, orgID, role string, 
 		Ops:            ops,
 	}
 
-	// Step 10: Persist role to repository
-	created, err := s.orgRoleRepo.CreateRole(ctx, r)
+	// Step 10: Persist role to repository; the limit count and the insert share a transaction with the
+	// organization locked, and a failing count is an error (fail closed)
+	var created *models.OrganizationRole
+	err = s.transaction(ctx, func(txCtx context.Context) error {
+		if checkRoles {
+			if err := s.lockOrg(txCtx, orgID); err != nil {
+				return err
+			}
+			roles, err := s.orgRoleRepo.ListRolesByOrgID(txCtx, orgID)
+			if err != nil {
+				return fmt.Errorf("orgsvc: count roles: %w", err)
+			}
+			if len(roles) >= maxRoles {
+				return orgerrors.ErrMaximumRolesReached
+			}
+		}
+		var err error
+		created, err = s.orgRoleRepo.CreateRole(txCtx, r)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -189,30 +203,41 @@ func (s *OrgService) UpdateRoleBy(ctx context.Context, orgID, roleName, roleID s
 			}
 		}
 	}
-	// Step 6: Persist updated permission / ops in repository
+	// Steps 6-7 run in one transaction so a rename never leaves members on a role that no longer exists
 	var updated = existing
-	if data.Permission != nil || data.Ops != nil {
-		permission := data.Permission
-		if permission == nil {
-			permission = existing.Permission
+	err = s.transaction(ctx, func(txCtx context.Context) error {
+		// Step 6: Persist updated permission / ops in repository
+		var err error
+		if data.Permission != nil || data.Ops != nil {
+			permission := data.Permission
+			if permission == nil {
+				permission = existing.Permission
+			}
+			if data.Ops != nil {
+				updated, err = s.orgRoleRepo.UpdateRoleWithOps(txCtx, orgID, existing.Role, permission, data.Ops)
+			} else {
+				updated, err = s.orgRoleRepo.UpdateRole(txCtx, orgID, existing.Role, permission)
+			}
+			if err != nil {
+				return err
+			}
 		}
-		if data.Ops != nil {
-			updated, err = s.orgRoleRepo.UpdateRoleWithOps(ctx, orgID, existing.Role, permission, data.Ops)
-		} else {
-			updated, err = s.orgRoleRepo.UpdateRole(ctx, orgID, existing.Role, permission)
+		// Step 7: Persist the rename, and move every member holding the old name (multi-role strings too)
+		if newName != "" && newName != existing.Role {
+			if err := s.orgRoleRepo.RenameRole(txCtx, orgID, existing.Role, newName); err != nil {
+				return err
+			}
+			if err := s.renameMemberRoles(txCtx, orgID, existing.Role, newName); err != nil {
+				return err
+			}
+			if updated, err = s.orgRoleRepo.GetRole(txCtx, orgID, newName); err != nil {
+				return err
+			}
 		}
-		if err != nil {
-			return nil, err
-		}
-	}
-	// Step 7: Persist the rename
-	if newName != "" && newName != existing.Role {
-		if err := s.orgRoleRepo.RenameRole(ctx, orgID, existing.Role, newName); err != nil {
-			return nil, err
-		}
-		if updated, err = s.orgRoleRepo.GetRole(ctx, orgID, newName); err != nil {
-			return nil, err
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	// Step 8: Invalidate cached roles for this organization
@@ -306,6 +331,45 @@ func (s *OrgService) findRole(ctx context.Context, orgID, roleName, roleID strin
 		}
 	}
 	return nil, orgerrors.ErrOrgRoleNotFound
+}
+
+// renameMemberRoles replaces oldRole by newRole in the role of every member of orgID that holds it
+// ("editor" -> "writer", "admin,editor" -> "admin,writer"; a role already holding newRole drops the duplicate).
+func (s *OrgService) renameMemberRoles(ctx context.Context, orgID, oldRole, newRole string) error {
+	const pageSize = 500
+	for offset := 0; ; {
+		// Step 1: one page of members (ordering and membership are unchanged by the updates below)
+		members, total, err := s.memberRepo.ListMembersByOrgID(ctx, orgID, models.Pagination{Limit: pageSize, Offset: offset})
+		if err != nil {
+			return fmt.Errorf("orgsvc: list members: %w", err)
+		}
+		// Step 2: rewrite the matching role strings
+		for _, m := range members {
+			if !hasRole(string(m.Role), oldRole) {
+				continue
+			}
+			parts := access.SplitRoles(string(m.Role))
+			out := make([]string, 0, len(parts))
+			seen := map[string]bool{}
+			for _, r := range parts {
+				if r == oldRole {
+					r = newRole
+				}
+				if !seen[r] {
+					seen[r] = true
+					out = append(out, r)
+				}
+			}
+			if _, err := s.memberRepo.UpdateMember(ctx, m.ID, map[string]interface{}{"Role": strings.Join(out, ",")}); err != nil {
+				return fmt.Errorf("orgsvc: rename member role: %w", err)
+			}
+		}
+		// Step 3: next page
+		offset += len(members)
+		if len(members) == 0 || int64(offset) >= total {
+			return nil
+		}
+	}
 }
 
 // roleIsAssigned reports whether any member of orgID holds role (exact match within "a,b" strings).
@@ -512,14 +576,14 @@ func (l legacyRole) Allows(resource, action string) bool {
 }
 
 func (s *OrgService) HasOperation(ctx context.Context, orgID, role, operationID string) (bool, error) {
-	// Step 1: Owner always bypasses and has full operation access
-	if role == string(models.OrgRoleOwner) {
+	// Step 1: Owner always bypasses and has full operation access (multi-role "owner,admin" included)
+	if hasRole(role, models.OrgRoleOwner.Str()) {
 		return true, nil
 	}
 
 	// Step 2: If dynamic access control is disabled, evaluate built-in admin/member fallback
 	if !s.DynamicAccessControlEnabled() {
-		if role == string(models.OrgRoleAdmin) {
+		if hasRole(role, models.OrgRoleAdmin.Str()) {
 			return operationID != "deleteOrganization", nil
 		}
 		return false, nil
@@ -550,7 +614,7 @@ func (s *OrgService) AuthorizeRole(ctx context.Context, orgID, role string, chec
 	// Step 1: with goauth's legacy rules the owner has full access; with better-auth access control (the
 	// default) the owner is checked like any role, so it only has the statements its role grants
 	// (operation checks below keep their owner bypass, operations are a goauth-only feature)
-	if role == string(models.OrgRoleOwner) && !s.Config.BetterAuthMode() {
+	if hasRole(role, models.OrgRoleOwner.Str()) && !s.Config.BetterAuthMode() {
 		return true, nil
 	}
 

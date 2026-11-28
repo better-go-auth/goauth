@@ -3,6 +3,7 @@ package orgrepo
 
 import (
 	"context"
+	"errors"
 
 	"github.com/better-go-auth/goauth/src/models/migration"
 	"github.com/better-go-auth/goauth/src/plugins/org/models"
@@ -65,6 +66,33 @@ type IUserTeamMembersCleaner interface {
 // sent (run when the user is deleted, like better-auth's invitation.inviterId onDelete: "cascade").
 type IInviterInvitationsCleaner interface {
 	DeleteInvitationsByInviterID(ctx context.Context, inviterID string) error
+}
+
+// ErrDuplicateMember is wrapped by IMemberRepo.CreateMember when the (organizationId, userId) pair already
+// exists (the unique member index rejected the insert). The service maps it to ALREADY_A_MEMBER.
+var ErrDuplicateMember = errors.New("orgrepo: member already exists")
+
+// IOrgTeamMembersCleaner is optionally implemented by ITeamMemberRepo: it removes the team memberships a user
+// holds in the teams of one organization (run when the user leaves or is removed from it). Without it the
+// service falls back to ListTeamsByOrgID + DeleteTeamMember.
+type IOrgTeamMembersCleaner interface {
+	DeleteTeamMembersByOrgAndUser(ctx context.Context, orgID, userID string) error
+}
+
+// IInvitationStatusUpdater is optionally implemented by IInvitationRepo: it applies data only while the
+// invitation still has status from (UPDATE ... WHERE id = ? AND status = ?) and reports whether a row
+// changed, so two concurrent accepts cannot both succeed. Without it the service re-reads the row inside
+// the transaction (not atomic on every database).
+type IInvitationStatusUpdater interface {
+	UpdateInvitationIfStatus(ctx context.Context, id string, from models.InvitationStatus, data map[string]interface{}) (bool, error)
+}
+
+// IOrgRowLocker is optionally implemented by IOrgRepo: inside a transaction it locks the organization (or
+// user) row (SELECT ... FOR UPDATE; a no-op on SQLite, whose writers are already serialized), so a limit
+// count and the insert it guards cannot interleave with another request for the same organization or user.
+type IOrgRowLocker interface {
+	LockOrganization(ctx context.Context, orgID string) error
+	LockUser(ctx context.Context, userID string) error
 }
 
 // ITeamMemberRepo defines the repository interface for TeamMember persistence.

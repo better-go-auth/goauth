@@ -144,13 +144,8 @@ func (s *OrgService) CreateOrganization(ctx context.Context, creatorUserID strin
 		}
 	}
 
-	// Step 3: Check organization creation limits for user
-	if s.Config.OrganizationLimit != nil {
-		orgs, err := s.orgRepo.ListOrgsByUserID(ctx, creatorUserID)
-		if err == nil && len(orgs) >= *s.Config.OrganizationLimit {
-			return nil, orgerrors.ErrOrganizationLimitReached
-		}
-	}
+	// Step 3: Check organization creation limits for user (the OrganizationLimit count runs again inside
+	// the transaction below; OrganizationLimitFn is the application's own decision)
 	if s.Config.OrganizationLimitFn != nil {
 		reached, err := s.Config.OrganizationLimitFn(ctx, creatorUser)
 		if err != nil {
@@ -210,7 +205,23 @@ func (s *OrgService) CreateOrganization(ctx context.Context, creatorUserID strin
 	var created *models.Organization
 	var creatorMember *models.Member
 	var createdDefaultTeam *models.Team
-	err := s.txManager.Transaction(ctx, func(txCtx context.Context) error {
+	err := s.transaction(ctx, func(txCtx context.Context) error {
+		// Step 8a: OrganizationLimit: count with the creator's row locked, so concurrent creates cannot
+		// all pass; a failing count is an error (fail closed)
+		if s.Config.OrganizationLimit != nil {
+			if err := s.lockUser(txCtx, creatorUserID); err != nil {
+				return err
+			}
+			orgs, err := s.orgRepo.ListOrgsByUserID(txCtx, creatorUserID)
+			if err != nil {
+				return fmt.Errorf("orgsvc: count organizations: %w", err)
+			}
+			if len(orgs) >= *s.Config.OrganizationLimit {
+				return orgerrors.ErrOrganizationLimitReached
+			}
+		}
+
+		// Step 8b: Persist the organization
 		var err error
 		created, err = s.orgRepo.CreateOrg(txCtx, org)
 		if err != nil {
@@ -330,7 +341,10 @@ func (s *OrgService) createDefaultTeamTx(txCtx context.Context, org *models.Orga
 			TeamID: createdDefaultTeam.ID,
 			UserID: userID,
 		}
-		_, _ = s.teamMemberRepo.CreateTeamMember(txCtx, tm)
+		// a failed insert aborts the transaction (on Postgres the transaction is unusable after it anyway)
+		if _, err := s.teamMemberRepo.CreateTeamMember(txCtx, tm); err != nil {
+			return nil, fmt.Errorf("orgsvc: add creator to default team: %w", err)
+		}
 	}
 	return createdDefaultTeam, nil
 }
@@ -572,28 +586,19 @@ func (s *OrgService) SetActiveOrganization(ctx context.Context, sessionID string
 
 	var updatedSession *authdtos.SessionWithUser
 
-	// Step 3: Better-Auth flow - update session via normal session service (L1 memory / Redis cache + DB)
-	if s.sessionMgr != nil {
-		if sRepo, ok := s.userRepo.(repo_interfaces.ISessionRepo); ok && sessionID != "" {
-			dbSess, err := sRepo.FindSessionByID(ctx, sessionID)
-			if err == nil && dbSess != nil {
-				sw, err := s.sessionMgr.Get(ctx, dbSess.Token)
-				if err == nil && sw != nil {
-					updatedSession, _ = s.sessionMgr.Update(ctx, sw, data)
-				}
-			}
-		}
-		if updatedSession == nil && sessionID != "" {
-			sw, err := s.sessionMgr.Get(ctx, sessionID)
-			if err == nil && sw != nil {
-				updatedSession, _ = s.sessionMgr.Update(ctx, sw, data)
-			}
-		}
+	// Step 3: Better-Auth flow - update session via normal session service (L1 memory / Redis cache + DB).
+	// sessionID may be the session token (required for sessions kept only in secondary storage) or id.
+	if sw := s.loadSession(ctx, sessionID, userId); sw != nil {
+		updatedSession, _ = s.sessionMgr.Update(ctx, sw, data)
 	}
 
-	// Step 4: Direct DB fallback update if session manager is unavailable
+	// Step 4: Direct DB fallback update if session manager is unavailable (or could not update the session)
 	if updatedSession == nil {
 		if sRepo, ok := s.userRepo.(repo_interfaces.ISessionRepo); ok && sessionID != "" {
+			// only the caller's own session row
+			if dbSess, err := sRepo.FindSessionByID(ctx, sessionID); err != nil || dbSess == nil || dbSess.UserID != userId {
+				return nil, fmt.Errorf("orgsvc: failed to update active organization on session")
+			}
 			sess, err := sRepo.UpdateSession(ctx, sessionID, data)
 			if err == nil && sess != nil {
 				user, _ := s.userRepo.FindUserByID(ctx, userId)
@@ -605,13 +610,13 @@ func (s *OrgService) SetActiveOrganization(ctx context.Context, sessionID string
 		}
 	}
 
-	// Step 5: Trigger active organization changed hook if configured
-	if s.hooks != nil && orgID != nil && *orgID != "" {
-		_ = s.hooks.TriggerActiveOrgChanged(ctx, userId, *orgID)
-	}
-
 	if updatedSession == nil {
 		return nil, fmt.Errorf("orgsvc: failed to update active organization on session")
+	}
+
+	// Step 5: Trigger active organization changed hook if configured (only once the session was updated, N14)
+	if s.hooks != nil && orgID != nil && *orgID != "" {
+		_ = s.hooks.TriggerActiveOrgChanged(ctx, userId, *orgID)
 	}
 
 	return updatedSession, nil
@@ -676,7 +681,7 @@ func (s *OrgService) AdminCreateOrganization(ctx context.Context, requestingAdmi
 	var created *models.Organization
 	var creatorMember *models.Member
 	var createdDefaultTeam *models.Team
-	err := s.txManager.Transaction(ctx, func(txCtx context.Context) error {
+	err := s.transaction(ctx, func(txCtx context.Context) error {
 		var err error
 		created, err = s.orgRepo.CreateOrg(txCtx, org)
 		if err != nil {
@@ -854,9 +859,12 @@ func (s *OrgService) invalidateRoleCache(ctx context.Context, orgID string) {
 }
 
 func (s *OrgService) getOrgRolesCached(ctx context.Context, orgID string) (map[string]*models.OrganizationRole, error) {
-	// Step 1: Check L1 local in-memory cache (<50ns sub-microsecond latency)
-	if cached, ok := s.getL1Roles(orgID); ok && cached != nil {
-		return cached, nil
+	// Step 1: Check L1 local in-memory cache (<50ns sub-microsecond latency); CacheRoles=false disables it
+	cacheEnabled := s.isRoleCacheEnabled()
+	if cacheEnabled {
+		if cached, ok := s.getL1Roles(orgID); ok && cached != nil {
+			return cached, nil
+		}
 	}
 
 	// Step 2: Check L2 secondary storage (Redis / Memory storage)
@@ -886,8 +894,10 @@ func (s *OrgService) getOrgRolesCached(ctx context.Context, orgID string) (map[s
 		rolesMap[r.Role] = &r
 	}
 
-	// Step 4: Populate L1 and L2 caches
-	s.setL1Roles(orgID, rolesMap)
+	// Step 4: Populate L1 and L2 caches (only when role caching is enabled)
+	if cacheEnabled {
+		s.setL1Roles(orgID, rolesMap)
+	}
 	if s.secStorage != nil && s.isRoleCacheEnabled() && orgID != "" {
 		cacheKey := fmt.Sprintf("goauth:org:%s:roles", orgID)
 		if jsonBytes, err := json.Marshal(rolesMap); err == nil {

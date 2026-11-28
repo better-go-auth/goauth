@@ -259,4 +259,11 @@ and admins, teams, and that demoting or removing a member takes effect on the ne
 | `CANNOT_DELETE_A_PRE_DEFINED_ROLE` / `ROLE_IS_ASSIGNED_TO_MEMBERS` | Role deletion refused |
 | `USER_IS_NOT_A_MEMBER_OF_THE_ORGANIZATION` | `has-permission` by a non-member |
 | `NO_ACTIVE_ORGANIZATION` | `has-permission` without an active organization or `organizationId` |
-| `CANNOT_DEMOTE_OWNER` / `CANNOT_REMOVE_OWNER` | Changing or removing the owner |
+| `CANNOT_REMOVE_OWNER` (400) | Removing a member who holds the creator role (`owner`, or `CreatorRole`; multi-role `owner,admin` included) |
+| `YOU_ARE_NOT_ALLOWED_TO_UPDATE_THIS_MEMBER` (403) | update-member-role: no `member:update`, or a non-owner assigns the creator role / changes an owner |
+| `YOU_CANNOT_LEAVE_THE_ORGANIZATION_WITHOUT_AN_OWNER` (400) | update-member-role would demote the last owner |
+| `YOU_ARE_NOT_ALLOWED_TO_INVITE_USER_WITH_THIS_ROLE` (403) | A non-owner invites with the creator role (also checked again on accept) |
+| `ROLE_NOT_FOUND` (400) | update-member-role / invite-member with a role that is not built-in, configured or a dynamic role of the organization |
+| `CANNOT_LEAVE_AS_SOLE_OWNER` (400) | The last owner leaves |
+| `INVITATION_ALREADY_USED` (400) | The invitation was already accepted (also by a concurrent request) |
+| `TEAM_NOT_FOUND` (404) | invite-member with a `teamId` of another organization |

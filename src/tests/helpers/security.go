@@ -28,6 +28,8 @@ import (
 	bearerconfig "github.com/better-go-auth/goauth/src/plugins/bearer/config"
 	"github.com/better-go-auth/goauth/src/plugins/org"
 	orgconfig "github.com/better-go-auth/goauth/src/plugins/org/config"
+	orgrepo "github.com/better-go-auth/goauth/src/plugins/org/repository"
+	gormorg "github.com/better-go-auth/goauth/src/plugins/org/repository/gorm"
 	"github.com/better-go-auth/goauth/src/plugins/social"
 	socialconfig "github.com/better-go-auth/goauth/src/plugins/social/config"
 	"github.com/better-go-auth/goauth/src/plugins/social/providers"
@@ -77,6 +79,8 @@ type SecurityEnvOptions struct {
 	TwoFactor *tfconfig.Config
 	// Org, when non-nil, registers the org plugin (and the bearer plugin) with this config.
 	Org *orgconfig.OrgConfig
+	// OrgRepos, when set, wraps the org plugin's GORM repositories (e.g. to inject failures).
+	OrgRepos func(orgrepo.OrgRepositories) orgrepo.OrgRepositories
 	// OAuth, when non-nil, registers the social plugin with OAuth as provider "fake".
 	OAuth *FakeOAuth
 	// Social mutates the social plugin config (only used with OAuth).
@@ -137,7 +141,11 @@ func NewSecurityEnv(t testing.TB, opts SecurityEnvOptions) *SecurityEnv {
 		srvOpts = append(srvOpts, compattest.WithPlugin(env.TwoFactorPlugin))
 	}
 	if opts.Org != nil {
-		orgPlugin, err := org.NewWithGorm(db, *opts.Org)
+		repos := gormorg.NewOrgRepos(db)
+		if opts.OrgRepos != nil {
+			repos = opts.OrgRepos(repos)
+		}
+		orgPlugin, err := org.New(org.OrgOptions{Repo: repos, Config: *opts.Org})
 		if err != nil {
 			t.Fatalf("helpers: org plugin: %v", err)
 		}

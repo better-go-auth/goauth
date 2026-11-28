@@ -9,6 +9,7 @@ import (
 	"github.com/better-go-auth/goauth/src/plugins/org/dtos"
 	"github.com/better-go-auth/goauth/src/plugins/org/models"
 	orgerrors "github.com/better-go-auth/goauth/src/plugins/org/org-errors"
+	orgsvc "github.com/better-go-auth/goauth/src/plugins/org/services"
 	"github.com/danielgtaylor/huma/v2"
 )
 
@@ -179,7 +180,7 @@ func (h *OrgHandler) SetActiveTeam(ctx context.Context, in *SetActiveTeamInput) 
 	if err != nil {
 		return nil, humatypes.RespondErr(err)
 	}
-	updated, err := h.Org.SetActiveTeam(ctx, sessionResp.Session.ID, in.Body.TeamID, sessionResp.User.ID)
+	updated, err := h.Org.SetActiveTeam(ctx, orgsvc.SessionRef(sessionResp), in.Body.TeamID, sessionResp.User.ID)
 	if err != nil {
 		if err == orgerrors.ErrTeamNotFound {
 			return nil, huma.NewError(http.StatusNotFound, "Team not found")

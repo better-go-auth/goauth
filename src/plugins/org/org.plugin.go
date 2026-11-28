@@ -155,6 +155,8 @@ func (p *OrgPlugin) Init(ictx *plugin.InitContext) error {
 		p.authenticator = ictx.Authenticator
 		if ictx.Hooks != nil {
 			ictx.Hooks.Register(p.hookService)
+			// the service fires ActiveOrgChanged after a successful set-active
+			svc.SetHooks(ictx.Hooks)
 		}
 	}
 

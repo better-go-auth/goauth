@@ -74,6 +74,28 @@ func (r *OrgRepo) UpdateOrg(ctx context.Context, id string, data map[string]inte
 func (r *OrgRepo) DeleteOrg(ctx context.Context, id string) error {
 	db := getDB(ctx, r.db)
 	return db.Transaction(func(tx *gorm.DB) error {
+		// Step 1: team members of the organization's teams, then the teams (no reliance on DB cascades,
+		// which are off on SQLite without foreign_keys and on schemas created by other tools)
+		if tx.Migrator().HasTable(&models.TeamMember{}) && tx.Migrator().HasTable(&models.Team{}) {
+			teamIDs := tx.Session(&gorm.Session{NewDB: true}).
+				Model(&models.Team{}).
+				Select(gormutil.Col(r.db, &models.Team{}, "ID").Name).
+				Where(&models.Team{OrganizationID: id}, "OrganizationID")
+			if err := tx.Where(clause.Expr{SQL: "? IN (?)", Vars: []any{gormutil.Col(r.db, &models.TeamMember{}, "TeamID"), teamIDs}}).
+				Delete(&models.TeamMember{}).Error; err != nil {
+				return fmt.Errorf("gorm/org: delete team members: %w", err)
+			}
+			if err := tx.Where(&models.Team{OrganizationID: id}, "OrganizationID").Delete(&models.Team{}).Error; err != nil {
+				return fmt.Errorf("gorm/org: delete teams: %w", err)
+			}
+		}
+		// Step 2: dynamic roles
+		if tx.Migrator().HasTable(&models.OrganizationRole{}) {
+			if err := tx.Where(&models.OrganizationRole{OrganizationID: id}, "OrganizationID").Delete(&models.OrganizationRole{}).Error; err != nil {
+				return fmt.Errorf("gorm/org: delete roles: %w", err)
+			}
+		}
+		// Step 3: members, invitations and the organization itself
 		if err := tx.Where(&models.Member{OrganizationID: id}, "OrganizationID").Delete(&models.Member{}).Error; err != nil {
 			return fmt.Errorf("gorm/org: delete members: %w", err)
 		}
@@ -148,6 +170,40 @@ var orgSortFields = map[string]string{
 	"createdAt": "CreatedAt", "created_at": "CreatedAt",
 	"updatedAt": "UpdatedAt", "updated_at": "UpdatedAt",
 	"name": "Name", "slug": "Slug", "status": "Status",
+}
+
+var _ orgrepo.IOrgRowLocker = (*OrgRepo)(nil)
+
+// LockOrganization locks the organization row for the rest of the transaction in ctx (SELECT ... FOR
+// UPDATE; GORM's SQLite dialect drops the clause, SQLite serializes writers anyway). Outside a transaction
+// it only reads the row.
+func (r *OrgRepo) LockOrganization(ctx context.Context, orgID string) error {
+	var org models.Organization
+	err := getDB(ctx, r.db).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select(gormutil.Col(r.db, &models.Organization{}, "ID").Name).
+		Where(orgByID(orgID), "ID").Take(&org).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("gorm/org: lock: not found")
+		}
+		return fmt.Errorf("gorm/org: lock: %w", err)
+	}
+	return nil
+}
+
+// LockUser locks the user row for the rest of the transaction in ctx (see LockOrganization).
+func (r *OrgRepo) LockUser(ctx context.Context, userID string) error {
+	var user coremodels.User
+	err := getDB(ctx, r.db).Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select(gormutil.Col(r.db, &coremodels.User{}, "ID").Name).
+		Where(&coremodels.User{Base: coremodels.Base{ID: userID}}, "ID").Take(&user).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return fmt.Errorf("gorm/org: lock user: not found")
+		}
+		return fmt.Errorf("gorm/org: lock user: %w", err)
+	}
+	return nil
 }
 
 func orgByID(id string) *models.Organization {

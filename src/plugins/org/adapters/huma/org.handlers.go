@@ -8,6 +8,7 @@ import (
 	"github.com/better-go-auth/goauth/src/models/dtos"
 	orgdtos "github.com/better-go-auth/goauth/src/plugins/org/dtos"
 	orgmodels "github.com/better-go-auth/goauth/src/plugins/org/models"
+	orgsvc "github.com/better-go-auth/goauth/src/plugins/org/services"
 )
 
 // ─── Org ──────────────────────────────────────────────────────────────────────
@@ -24,8 +25,8 @@ func (h *OrgHandler) CreateOrg(ctx context.Context, input *CreateOrgInput) (*hum
 		return nil, humatypes.RespondErr(err)
 	}
 	// Step 3: Set newly created active organization on session unless caller opted out
-	if org.Status == orgmodels.OrgStatusActive && !input.Body.KeepCurrentActiveOrganization && session.Session.ID != "" {
-		_, _ = h.Org.SetActiveOrganization(ctx, session.Session.ID, &org.ID, session.User.ID, session.User.Role)
+	if ref := orgsvc.SessionRef(session); org.Status == orgmodels.OrgStatusActive && !input.Body.KeepCurrentActiveOrganization && ref != "" {
+		_, _ = h.Org.SetActiveOrganization(ctx, ref, &org.ID, session.User.ID, session.User.Role)
 	}
 	return humatypes.MakeRes(*orgdtos.OrgToResponse(org), http.StatusCreated), nil
 }
@@ -82,11 +83,13 @@ func (h *OrgHandler) CheckSlug(ctx context.Context, input *CheckSlugInput) (*hum
 }
 
 func (h *OrgHandler) DeleteOrg(ctx context.Context, input *DeleteOrgInput) (*humatypes.SuccessOutput, error) {
-	session, _, err := h.RequireOrgOp(ctx, input.AuthHeaders, input.Body.OrganizationID, OrDeleteOrg)
+	// Step 1: Verify membership and permission, resolving the organization ID (active org when omitted)
+	session, orgID, err := h.RequireOrgOp(ctx, input.AuthHeaders, input.Body.OrganizationID, OrDeleteOrg)
 	if err != nil {
 		return nil, humatypes.RespondErr(err)
 	}
-	if err := h.Org.DeleteOrganization(ctx, input.Body.OrganizationID, session.User.ID); err != nil {
+	// Step 2: Delete the organization that was authorized above
+	if err := h.Org.DeleteOrganization(ctx, orgID, session.User.ID); err != nil {
 		return nil, humatypes.RespondErr(err)
 	}
 	return humatypes.SuccessRes(http.StatusOK), nil
@@ -134,7 +137,7 @@ func (h *OrgHandler) SetActiveOrg(ctx context.Context, input *SetActiveOrgInput)
 		}
 	}
 	// Step 4: Update active organization on session
-	resp, err := h.Org.SetActiveOrganization(ctx, session.Session.ID, orgID, session.User.ID, session.User.Role)
+	resp, err := h.Org.SetActiveOrganization(ctx, orgsvc.SessionRef(session), orgID, session.User.ID, session.User.Role)
 	if err != nil {
 		return nil, humatypes.RespondErr(err)
 	}

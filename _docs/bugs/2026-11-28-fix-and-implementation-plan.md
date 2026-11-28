@@ -60,19 +60,19 @@ All of these are "a revoked session keeps working" bugs, so fix them together an
 **Done when:** one test table covers sign-out, revoke, ban, password-reset revoke and admin revoke across {DB only, secondary storage only, both, both plus preserve}, and in every case the old token gets "no session".
 
 ## Phase 3: Org authorization (2 days)
-- [ ] **3.1** (N3) Add the creator-role guard to the service layer:
+- [x] **3.1** (N3) Add the creator-role guard to the service layer:
   - `UpdateMemberRole` rejects assigning the creator role, or changing a creator-role member, unless the requester holds the creator role.
   - `InviteMember` rejects inviting with the creator role unless the inviter holds it.
   - Both check that the role exists (built-in or dynamic) and return better-auth's error codes.
-- [ ] **3.2** (A CRIT-01) Move the handler's checks (org membership, `target.OrganizationID == input.OrganizationID`, owner demotion) into `OrgService.UpdateMemberRole`, and keep the handler thin.
-- [ ] **3.3** (N6) Add `hasRole(member, role string) bool` built on `SplitRoles`, using `Config.CreatorRole`. Replace every `Role == OrgRoleOwner` comparison.
-- [ ] **3.4** (A HIGH-08.1/.2) Make `InviteMember` check `team.OrganizationID`. On `RemoveMember` and `LeaveOrganization`, delete the user's team rows. Make `SetActiveTeam` check membership of the team's org.
-- [ ] **3.5** (A HIGH-08.4, N7) Accept and limit races:
+- [x] **3.2** (A CRIT-01) Move the handler's checks (org membership, `target.OrganizationID == input.OrganizationID`, owner demotion) into `OrgService.UpdateMemberRole`, and keep the handler thin.
+- [x] **3.3** (N6) Add `hasRole(member, role string) bool` built on `SplitRoles`, using `Config.CreatorRole`. Replace every `Role == OrgRoleOwner` comparison.
+- [x] **3.4** (A HIGH-08.1/.2) Make `InviteMember` check `team.OrganizationID`. On `RemoveMember` and `LeaveOrganization`, delete the user's team rows. Make `SetActiveTeam` check membership of the team's org.
+- [x] **3.5** (A HIGH-08.4, N7) Accept and limit races:
   - Run `UPDATE invitation SET status='accepted' WHERE id=? AND status='pending'` inside the transaction and fail when 0 rows change.
   - Add a unique `(organization_id, user_id)` index on `member`.
   - Return count errors instead of skipping limits, and move count plus insert into the transaction.
-- [ ] **3.6** (N8) Stop discarding `CreateTeamMember` errors inside transactions.
-- [ ] **3.7** Org functional bugs from audit §3.8:
+- [x] **3.6** (N8) Stop discarding `CreateTeamMember` errors inside transactions.
+- [x] **3.7** Org functional bugs from audit §3.8:
   - `DeleteOrg` uses the resolved `orgID`.
   - Delete teams, team members and roles on org delete.
   - Pass the session *token* (not the ID) to `sessionMgr.Get` in SetActive and Leave.
