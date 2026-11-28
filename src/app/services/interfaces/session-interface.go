@@ -27,7 +27,9 @@ type SessionCreateOptions struct {
 	ActiveOrganizationType *string
 	ID                     string
 	ActiveOrganizationRole *string
-	DeviceToken            string
+	// ActiveTeamID is the active team of the new session (carried over when a session is replaced).
+	ActiveTeamID *string
+	DeviceToken  string
 }
 
 // ISessionService defines normal Better-Auth session operations (implemented by session.Manager).
@@ -38,6 +40,8 @@ type ISessionManager interface {
 	Update(ctx context.Context, swu *authdtos.SessionWithUser, data map[string]any) (*authdtos.SessionWithUser, error)
 	Delete(ctx context.Context, tok string) error
 	DeleteUserSessions(ctx context.Context, userID string) error
+	// List returns the live sessions of userID (from secondary storage when it is the source of truth).
+	List(ctx context.Context, userID string) ([]authdtos.SessionData, error)
 	Refresh(ctx context.Context, swu *authdtos.SessionWithUser) (*authdtos.SessionWithUser, error)
 	RotateToken(ctx context.Context, swu *authdtos.SessionWithUser) (*authdtos.SessionWithUser, error)
 	ShouldRefresh(sw *authdtos.SessionWithUser, dontRemember bool) bool

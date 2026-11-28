@@ -14,11 +14,14 @@ import (
 )
 
 // signInState is the state SignInSocial builds for a plain sign-in (no link, no error/new-user URL).
+// stateExpiresAt is fixed once, so two signInState calls (want / got) never straddle a millisecond boundary.
+var stateExpiresAt = time.Now().Add(stateTTL).UnixMilli()
+
 func signInState(additional map[string]any) *StateData {
 	return &StateData{
 		CallbackURL:    "/dashboard",
 		CodeVerifier:   "server-verifier",
-		ExpiresAt:      time.Now().Add(stateTTL).UnixMilli(),
+		ExpiresAt:      stateExpiresAt,
 		OAuthState:     "server-state",
 		AdditionalData: additional,
 	}

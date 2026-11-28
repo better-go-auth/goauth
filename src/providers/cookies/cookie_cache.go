@@ -52,15 +52,30 @@ func (c *Manager) CookieCacheEnabled() bool {
 }
 
 // CreateSessionDataCookie builds the Set-Cookie for session_data caching sw.
+// The cache never outlives the session: its expiry is capped at Session.ExpiresAt, and an already expired
+// session gets no cache cookie at all.
 func (c *Manager) CreateSessionDataCookie(sw *dtos.SessionWithUser, dontRemember bool) (*http.Cookie, error) {
 	if sw == nil {
 		return nil, errors.New("cookies: nil session provided")
 	}
 
-	// 1. Calculate expiration duration
+	// 1. Calculate expiration duration (now + MaxAge, capped at the session's own expiry)
+	now := c.clock()
 	maxAge := c.cookieCache.EffectiveMaxAge()
-	expiresAt := time.Now().Add(maxAge).Unix()
+	if sessionExp := time.Time(sw.Session.ExpiresAt); !sessionExp.IsZero() {
+		remaining := sessionExp.Sub(now)
+		if remaining <= 0 {
+			return nil, errExpiredCookieCache
+		}
+		if remaining < maxAge {
+			maxAge = remaining
+		}
+	}
+	expiresAt := now.Add(maxAge).Unix()
 	cookieMaxAge := int(maxAge.Seconds())
+	if cookieMaxAge < 1 {
+		cookieMaxAge = 1
+	}
 	if dontRemember {
 		cookieMaxAge = 0
 	}
@@ -130,8 +145,12 @@ func (c *Manager) ReadSessionData(cookieHeader string) (*dtos.SessionWithUser, e
 		return nil, err
 	}
 
-	// 3. Verify expiration
-	if payload.ExpiresAt > 0 && time.Now().Unix() > payload.ExpiresAt {
+	// 3. Verify expiration of the cache itself and of the cached session (a cache never outlives the session)
+	now := c.clock()
+	if payload.ExpiresAt > 0 && now.Unix() > payload.ExpiresAt {
+		return nil, errExpiredCookieCache
+	}
+	if sessionExp := time.Time(payload.Session.ExpiresAt); !sessionExp.IsZero() && !sessionExp.After(now) {
 		return nil, errExpiredCookieCache
 	}
 
@@ -175,7 +194,7 @@ func (c *Manager) ShouldRefreshCookieCache(cookieHeader string) bool {
 	}
 
 	// 3. Check remaining lifetime against RefreshUpdateAge
-	remaining := time.Until(time.Unix(payload.ExpiresAt, 0))
+	remaining := time.Unix(payload.ExpiresAt, 0).Sub(c.clock())
 	return remaining <= c.cookieCache.RefreshUpdateAge()
 }
 
@@ -249,7 +268,7 @@ func (c *Manager) encodeJWT(payload CachedSessionPayload, expiresAt int64) (stri
 		Version: payload.Version,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Unix(expiresAt, 0)),
-			IssuedAt:  jwt.NewNumericDate(time.Now()),
+			IssuedAt:  jwt.NewNumericDate(c.clock()),
 		},
 	}
 
@@ -271,7 +290,7 @@ func (c *Manager) decodeJWT(raw string) (*CachedSessionPayload, error) {
 			return nil, fmt.Errorf("cookies: unexpected signing method: %v", t.Header["alg"])
 		}
 		return []byte(c.secret), nil
-	})
+	}, jwt.WithTimeFunc(c.clock))
 
 	if err != nil || token == nil || !token.Valid {
 		return nil, errInvalidCookieCache

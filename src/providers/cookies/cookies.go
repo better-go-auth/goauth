@@ -3,6 +3,7 @@ package cookies
 
 import (
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/better-go-auth/goauth/src/config"
@@ -26,6 +27,26 @@ type Manager struct {
 	secret        string
 	sessionMaxAge time.Duration
 	cookieCache   *config.CookieCache
+	// now is the clock used for cookie-cache expiry (nil = time.Now; tests override it with SetClock).
+	// It is atomic so a test can swap it while the server is handling requests.
+	now atomic.Pointer[func() time.Time]
+}
+
+// SetClock overrides the clock used for cookie-cache expiry checks (for tests); nil restores time.Now.
+func (c *Manager) SetClock(fn func() time.Time) {
+	if fn == nil {
+		c.now.Store(nil)
+		return
+	}
+	c.now.Store(&fn)
+}
+
+// clock returns the current time from the configured clock.
+func (c *Manager) clock() time.Time {
+	if fn := c.now.Load(); fn != nil {
+		return (*fn)()
+	}
+	return time.Now()
 }
 
 // New derives cookie names and attributes from conf (call conf.SetDefaults first).

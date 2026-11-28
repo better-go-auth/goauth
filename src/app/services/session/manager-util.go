@@ -16,6 +16,13 @@ func (mgr *Manager) storeInDB() bool {
 	return mgr.secStore == nil || mgr.conf.StoreInDatabase()
 }
 
+// dbIsAuthoritative reports whether the DB session rows are the live sessions: sessions are stored in the DB
+// and revocation deletes the rows. With secondary storage plus PreserveSessionInDatabase the rows outlive
+// revocation, so only secondary storage says which sessions are live.
+func (mgr *Manager) dbIsAuthoritative() bool {
+	return mgr.storeInDB() && !(mgr.secStore != nil && mgr.conf.PreserveSessionInDatabase)
+}
+
 // CleanupExpired deletes expired session rows.
 func (mgr *Manager) CleanupExpired(ctx context.Context) error {
 	return mgr.sessionsRepo.DeleteExpiredSessions(ctx)

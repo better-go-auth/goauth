@@ -122,14 +122,11 @@ func sessionUserID(t *testing.T, env *helpers.SecurityEnv, headers map[string]st
 // assertSessionDead checks that a recorded session can no longer be used in any way: it is gone from the
 // session manager, its token is not a refresh token, and an access JWT for its id is rejected.
 //
-// With PreserveSessionInDatabase the session manager still resurrects a deleted session from the kept DB row
-// (finding A HIGH-02 / C1, fix plan item 2.1, Phase 2), so steps 1 and 2 are skipped in that layout; the
-// blacklist check (step 3) applies to every layout.
+// Every step applies to every storage layout (Phase 2 fixed the PreserveSessionInDatabase resurrection,
+// items 2.1 / 2.4).
 func assertSessionDead(t *testing.T, env *helpers.SecurityEnv, sw dtos.SessionWithUser) {
 	t.Helper()
-	if env.Storage != helpers.StorageBothPreserve {
-		assertSessionGone(t, env, sw)
-	}
+	assertSessionGone(t, env, sw)
 	// Step 3: a JWT for its id (as if one had been issued) is rejected
 	tokens, err := atPlugin(t, env).SessionService().Tokens(&sw.Session, sw.User.Role)
 	if err != nil {
@@ -147,20 +144,17 @@ func assertSessionGone(t *testing.T, env *helpers.SecurityEnv, sw dtos.SessionWi
 	if got, _ := env.Auth.Sessions().Get(t.Context(), sw.Session.Token); got != nil {
 		t.Fatalf("temporary session %s still live", sw.Session.ID)
 	}
-	if n := env.DBSessionCount(t, sw.User.ID); n != 0 {
-		t.Fatalf("user has %d session rows, want 0", n)
+	// (with PreserveSessionInDatabase the rows are kept on purpose, as an audit trail: Get above proves the
+	// kept row does not count as a session)
+	if env.Storage != helpers.StorageBothPreserve {
+		if n := env.DBSessionCount(t, sw.User.ID); n != 0 {
+			t.Fatalf("user has %d session rows, want 0", n)
+		}
 	}
 	// Step 2: its token does not refresh
 	if r := env.NewBrowser().Post(t, "/refresh", map[string]any{"token": sw.Session.Token}); r.Status < 400 {
 		t.Fatalf("refresh with the temporary session token: %d %s", r.Status, r.Body)
 	}
-}
-
-// accessTokensNeedDB reports whether the layout lacks session rows. The access-token plugin resolves refresh
-// tokens and access JWTs through the session table (FindByRefreshToken, resolveLiveSessionByID), so with
-// secondary storage only neither works at all; that pre-existing limitation is outside Phase 1.
-func accessTokensNeedDB(mode helpers.SessionStorageMode) bool {
-	return mode == helpers.StorageSecondaryOnly
 }
 
 // TestAccessTokenLogin_TwoFactorUserGetsChallengeNotTokens is the A CRIT-02 regression: before the fix
@@ -213,9 +207,7 @@ func TestAccessTokenLogin_TwoFactorUserGetsChallengeNotTokens(t *testing.T) {
 		assertSessionDead(t, env, rec.last(t))
 
 		// Step 4: the challenge is completable: verify-totp → session token → /refresh → JWT pair
-		if accessTokensNeedDB(mode) {
-			return
-		}
+		// (in every storage layout, secondary storage only included: fix plan item 2.11)
 		vr := u.Post(t, "/two-factor/verify-totp", map[string]any{"code": u.TOTP()})
 		if vr.Status != http.StatusOK {
 			t.Fatalf("verify-totp: %d %s", vr.Status, vr.Body)
@@ -274,10 +266,7 @@ func TestAccessTokenLogin_NonTwoFactorUserGetsTokensWithMeta(t *testing.T) {
 			t.Fatalf("userAgent = %v, want %s", live.Session.UserAgent, testUA)
 		}
 
-		// Step 4: the access JWT authenticates
-		if accessTokensNeedDB(mode) {
-			return
-		}
+		// Step 4: the access JWT authenticates (in every storage layout: fix plan item 2.11)
 		if id := sessionUserID(t, env, map[string]string{"Authorization": "Bearer " + out.Body.AuthTokens.AccessToken}); id != u.ID {
 			t.Fatalf("JWT authenticates %q, want %q", id, u.ID)
 		}

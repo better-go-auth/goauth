@@ -14,6 +14,7 @@ package pluginkit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -275,6 +276,9 @@ func (k *Kit) CreateSession(ctx context.Context, user *models.User, dontRemember
 // ReplaceSession is better-auth's "createSession(userId, false, oldSession) + deleteSession(old)": the user
 // gets a new session (carrying the old session's organization context) and the old one is revoked. It is used
 // after security-relevant user changes (two-factor enabled/disabled) so the session cookie holds fresh data.
+//
+// When the old session cannot be revoked the replacement is revoked again and the error is returned, so the
+// caller never ends up with two live sessions (e.g. a pre-2FA session surviving next to the new one).
 func (k *Kit) ReplaceSession(ctx context.Context, current *dtos.SessionWithUser, user *models.User) (*dtos.SessionWithUser, error) {
 	if current == nil || user == nil {
 		return nil, autherr.ErrFailedToCreateSession
@@ -284,6 +288,7 @@ func (k *Kit) ReplaceSession(ctx context.Context, current *dtos.SessionWithUser,
 		ActiveOrganizationID:   current.Session.ActiveOrganizationID,
 		ActiveOrganizationRole: current.Session.ActiveOrganizationRole,
 		ActiveOrganizationType: current.Session.ActiveOrganizationType,
+		ActiveTeamID:           current.Session.ActiveTeamID,
 		ImpersonatedBy:         current.Session.ImpersonatedBy,
 	}
 	// Step 2: create the replacement
@@ -294,8 +299,11 @@ func (k *Kit) ReplaceSession(ctx context.Context, current *dtos.SessionWithUser,
 		}
 		return nil, autherr.ErrFailedToCreateSession
 	}
-	// Step 3: revoke the old session
-	_ = k.Sessions.Delete(ctx, current.Session.Token)
+	// Step 3: revoke the old session; on failure undo the replacement and report it
+	if err := k.Sessions.Delete(ctx, current.Session.Token); err != nil {
+		_ = k.Sessions.Delete(ctx, sw.Session.Token)
+		return nil, fmt.Errorf("pluginkit: revoke replaced session: %w", err)
+	}
 	return sw, nil
 }
 

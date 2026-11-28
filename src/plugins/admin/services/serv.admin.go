@@ -56,6 +56,12 @@ func (s *AdminService) SetSessionService(sessionServ serv_interfaces.ISessionMan
 	s.sessionMgr = sessionServ
 }
 
+// SetSecondaryStorage configures the secondary storage sessions are cached in (used directly only when no
+// session manager is wired; otherwise the manager owns the cache).
+func (s *AdminService) SetSecondaryStorage(store sec_storage.SecondaryStorage) {
+	s.secondaryStorage = store
+}
+
 // SetAuthConfig provides the core auth configuration.
 func (s *AdminService) SetAuthConfig(conf config.AuthConfig) {
 	s.authConfig = conf
@@ -245,13 +251,14 @@ func (s *AdminService) BanUser(ctx context.Context, input admindtos.AdminBanUser
 		_ = s.hooks.TriggerUserBanned(ctx, input.UserID, input.BanReason)
 	}
 
-	// Terminate all sessions for the banned user
-	deleteSecondaryStorageSessions(s.secondaryStorage, input.UserID)
+	// Terminate all sessions for the banned user (the session manager also clears secondary storage and
+	// fires SessionRevoked per session; the raw cache cleanup is only for setups without it)
 	if s.sessionMgr != nil {
 		if err := s.sessionMgr.DeleteUserSessions(ctx, input.UserID); err != nil {
 			return nil, fmt.Errorf("adminsvc: revoke sessions on ban: %w", err)
 		}
 	} else {
+		deleteSecondaryStorageSessions(s.secondaryStorage, input.UserID)
 		_ = s.adminRepo.RevokeUserSessions(ctx, input.UserID)
 	}
 

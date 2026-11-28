@@ -198,8 +198,76 @@ func (aus *SessionService) FindByRefreshToken(ctx context.Context, refreshToken 
 		return nil, err
 	}
 
-	// 4. fetch full session model from repository
-	return aus.SessionRepo.FindSessionByID(ctx, sw.Session.ID)
+	// 4. the manager's copy is the session (it works in every storage layout, including secondary
+	//    storage only, where there is no session row to load)
+	return SessionModelFromData(&sw.Session), nil
+}
+
+// SessionModelFromData converts the session manager's view of a session into the session model.
+func SessionModelFromData(sd *dtos.SessionData) *models.Session {
+	if sd == nil {
+		return nil
+	}
+	s := &models.Session{
+		Base:                   models.Base{ID: sd.ID, CreatedAt: time.Time(sd.CreatedAt), UpdatedAt: time.Time(sd.UpdatedAt)},
+		Token:                  sd.Token,
+		UserID:                 sd.UserID,
+		ExpiresAt:              time.Time(sd.ExpiresAt),
+		IPAddress:              sd.IPAddress,
+		UserAgent:              sd.UserAgent,
+		ImpersonatedBy:         sd.ImpersonatedBy,
+		ActiveOrganizationID:   sd.ActiveOrganizationID,
+		ActiveOrganizationRole: sd.ActiveOrganizationRole,
+		ActiveOrganizationType: sd.ActiveOrganizationType,
+		ActiveTeamID:           sd.ActiveTeamID,
+		DeviceID:               sd.DeviceID,
+		DeviceName:             sd.DeviceName,
+		DeviceType:             sd.DeviceType,
+	}
+	if sd.DeviceToken != nil {
+		s.DeviceToken = *sd.DeviceToken
+	}
+	return s
+}
+
+// ResolveSessionToken returns the token of the session with id sessionID (owned by userID, when known), or
+// "" when there is none. It works in every storage layout: the sid index first (only when it still names that
+// live session: rotation leaves stale entries), then ResolveSessionTokenFromStore.
+func (aus *SessionService) ResolveSessionToken(ctx context.Context, sessionID, userID string) string {
+	// Step 1: the sid: -> token index, if it still points at that session
+	if tok, ok := aus.getTokenBySID(ctx, sessionID); ok {
+		if aus.Mgr == nil {
+			return tok
+		}
+		if sw, _ := aus.Mgr.Get(ctx, tok); sw != nil && sw.Session.ID == sessionID {
+			return tok
+		}
+	}
+	// Step 2: the stores behind the session manager
+	return aus.ResolveSessionTokenFromStore(ctx, sessionID, userID)
+}
+
+// ResolveSessionTokenFromStore resolves a session id to its token without the sid index: the session row
+// (DB layouts), then the user's sessions as the session manager lists them (secondary storage only).
+func (aus *SessionService) ResolveSessionTokenFromStore(ctx context.Context, sessionID, userID string) string {
+	// Step 1: the session row (DB layouts)
+	if aus.SessionRepo != nil {
+		if s, err := aus.SessionRepo.FindSessionByID(ctx, sessionID); err == nil && s != nil {
+			return s.Token
+		}
+	}
+	// Step 2: the user's sessions as the session manager sees them (secondary storage only)
+	if userID != "" && aus.Mgr != nil {
+		list, err := aus.Mgr.List(ctx, userID)
+		if err == nil {
+			for _, sd := range list {
+				if sd.ID == sessionID {
+					return sd.Token
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // RefreshTokens slides the session's expiry like better-auth (once UpdateAge has passed), rotates the refresh
@@ -237,12 +305,9 @@ func (aus *SessionService) RefreshTokens(ctx context.Context, s *models.Session,
 		return nil, autherr.ErrInvalidToken
 	}
 
-	// 4. load updated session row and issue tokens with the session token as RefreshToken
-	updated, err := aus.SessionRepo.FindSessionByID(ctx, swu.Session.ID)
-	if err != nil {
-		return nil, err
-	}
-	sessionData := dtos.SessionFromModel(updated)
+	// 4. issue tokens from the manager's (refreshed / rotated) session, with the session token as RefreshToken
+	//    (no session-row reload: with secondary storage only there is no row)
+	sessionData := swu.Session
 	return aus.Tokens(&sessionData, role)
 }
 
@@ -262,21 +327,28 @@ func (aus *SessionService) BlacklistSession(ctx context.Context, sessionId strin
 
 // DeleteSession revokes one session by id (DB row, cached copy and its access tokens).
 func (aus *SessionService) DeleteSession(ctx context.Context, sessionId string) error {
-	s, err := aus.SessionRepo.FindSessionByID(ctx, sessionId)
-	if err == nil && s != nil {
-		if err := aus.Mgr.Delete(ctx, s.Token); err != nil {
+	return aus.DeleteSessionOf(ctx, sessionId, "", "")
+}
+
+// DeleteSessionOf revokes one session by id like DeleteSession; token (when the caller already has it) and
+// userID (for the secondary-storage-only lookup) help resolve the session when the sid index has no entry.
+func (aus *SessionService) DeleteSessionOf(ctx context.Context, sessionId, token, userID string) error {
+	// Step 1: find the session's token in any storage layout
+	if token == "" {
+		token = aus.ResolveSessionToken(ctx, sessionId, userID)
+	}
+	// Step 2: revoke it through the session manager (which also fires the SessionRevoked hooks)
+	if token != "" {
+		if err := aus.Mgr.Delete(ctx, token); err != nil {
 			return err
 		}
 		if aus.SStore != nil {
 			aus.deleteSidIndex(ctx, sessionId)
 		}
+	} else if aus.Hooks != nil {
+		// Step 3: nothing to delete, but still tell the plugins (they may hold state for the id)
+		_ = aus.Hooks.TriggerSessionRevoked(ctx, &models.Session{Base: models.Base{ID: sessionId}})
 	}
-	if aus.Hooks != nil {
-		sess := s
-		if sess == nil {
-			sess = &models.Session{Base: models.Base{ID: sessionId}}
-		}
-		_ = aus.Hooks.TriggerSessionRevoked(ctx, sess)
-	}
+	// Step 4: blacklist the id so no access JWT carrying it is accepted again
 	return aus.BlacklistSession(ctx, sessionId)
 }

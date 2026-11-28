@@ -2,6 +2,7 @@ package plugins
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"sync"
 
@@ -398,20 +399,26 @@ func (h *DefaultHookRegistry) TriggerAfterUserCreate(ctx context.Context, user *
 	return nil
 }
 
+// TriggerUserDeleted runs every UserDeleted hook, even when an earlier one fails, and returns the
+// failures joined (errors.Join). A failing plugin must not skip the cleanup of the others.
 func (h *DefaultHookRegistry) TriggerUserDeleted(ctx context.Context, userID string) error {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	var errs []error
+	// Step 1: every HookService
 	for _, s := range h.services {
 		if err := s.UserDeleted(ctx, userID); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
+	// Step 2: every registered callback
 	for _, fn := range h.userDeleted {
 		if err := fn(ctx, userID); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	// Step 3: nil when all succeeded
+	return errors.Join(errs...)
 }
 
 func (h *DefaultHookRegistry) TriggerUserBanned(ctx context.Context, userID string, reason *string) error {
@@ -446,20 +453,26 @@ func (h *DefaultHookRegistry) TriggerBeforeSessionCreate(ctx context.Context, se
 	return nil
 }
 
+// TriggerSessionRevoked runs every SessionRevoked hook, even when an earlier one fails, and returns the
+// failures joined (errors.Join). One failing plugin must not skip, e.g., the access-token blacklist.
 func (h *DefaultHookRegistry) TriggerSessionRevoked(ctx context.Context, session *models.Session) error {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	var errs []error
+	// Step 1: every HookService
 	for _, s := range h.services {
 		if err := s.SessionRevoked(ctx, session); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
+	// Step 2: every registered callback
 	for _, fn := range h.sessionRevoked {
 		if err := fn(ctx, session); err != nil {
-			return err
+			errs = append(errs, err)
 		}
 	}
-	return nil
+	// Step 3: nil when all succeeded
+	return errors.Join(errs...)
 }
 
 func (h *DefaultHookRegistry) TriggerActiveOrgChanged(ctx context.Context, userID, newOrgID string) error {

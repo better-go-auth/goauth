@@ -58,18 +58,18 @@ func (h *handler) session(ctx context.Context, in *getSessionInput, deferRefresh
 	dontRemember := h.Cookies.DontRemember(in.Cookie)
 
 	// 2. CookieCache fast-path: serve directly from session_data cookie if enabled and not bypassed
+	//    (ReadSessionData rejects a cache whose session has already expired)
 	if !in.DisableCookieCache && h.Cookies.CookieCacheEnabled() && in.Cookie != "" {
 		if cached, err := h.Cookies.ReadSessionData(in.Cookie); err == nil && cached != nil {
 			// Ensure cached session matches the verified token
 			if cached.Session.Token == tok {
-				// Stateless refresh check
-				if h.Cookies.ShouldRefreshCookieCache(in.Cookie) {
-					if refreshedCk, err := h.Cookies.CreateSessionDataCookie(cached, dontRemember); err == nil && refreshedCk != nil {
-						out.SetCookie = append(out.SetCookie, *refreshedCk)
-					}
+				// RefreshCache: a cache that is due for a refresh is NOT re-issued from its own payload (that
+				// would extend a revoked or expired session forever); it falls through to step 3, which
+				// re-validates the session against the session manager and writes a fresh session_data cookie
+				if !h.Cookies.ShouldRefreshCookieCache(in.Cookie) {
+					out.Body = &getSessionBody{SessionWithUser: *cached}
+					return out, nil
 				}
-				out.Body = &getSessionBody{SessionWithUser: *cached}
-				return out, nil
 			}
 		}
 	}
@@ -81,6 +81,7 @@ func (h *handler) session(ctx context.Context, in *getSessionInput, deferRefresh
 		DontRemember:   dontRemember,
 	})
 	if err != nil {
+		// a storage failure is a 5xx and keeps the cookies: the client is not signed out by an outage
 		return nil, err
 	}
 	if res.Session == nil {
@@ -92,7 +93,8 @@ func (h *handler) session(ctx context.Context, in *getSessionInput, deferRefresh
 		body.NeedsRefresh = &res.NeedsRefresh
 	}
 	if res.Refreshed {
-		out.SetCookie = h.Cookies.SessionCookiesWithData(res.Session, false)
+		// keep the rememberMe=false choice: a dont_remember session stays a browser-session cookie
+		out.SetCookie = h.Cookies.SessionCookiesWithData(res.Session, dontRemember)
 	} else if h.Cookies.CookieCacheEnabled() && !in.DisableCookieCache {
 		// Populate cookie cache on getSession cache miss or update
 		if cacheCk, err := h.Cookies.CreateSessionDataCookie(res.Session, dontRemember); err == nil && cacheCk != nil {

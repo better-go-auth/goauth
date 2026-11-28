@@ -20,7 +20,8 @@ type AdminConfig struct {
 	DefaultRole enums.Role
 
 	// ImpersonationSessionExpiresIn controls the duration of an impersonation session.
-	// Default: same as AuthConfig.Session.ExpiresIn (or 7 days)
+	// Default: 1 hour (better-auth's impersonationSessionDuration). Impersonation sessions are never
+	// extended by the sliding session refresh.
 	ImpersonationSessionExpiresIn time.Duration
 
 	// AccessControl mirrors better-auth's admin `ac` option: the statements (resources/actions)
@@ -58,6 +59,6 @@ func DefaultAdminConfig() AdminConfig {
 	return AdminConfig{
 		AdminRoles:                    []enums.Role{enums.Admin},
 		DefaultRole:                   enums.User,
-		ImpersonationSessionExpiresIn: 7 * 24 * time.Hour,
+		ImpersonationSessionExpiresIn: time.Hour,
 	}
 }

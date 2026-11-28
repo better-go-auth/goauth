@@ -23,6 +23,7 @@ import (
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/models"
 	plugin "github.com/better-go-auth/goauth/src/plugins"
+	"github.com/better-go-auth/goauth/src/plugins/admin"
 	"github.com/better-go-auth/goauth/src/plugins/bearer"
 	bearerconfig "github.com/better-go-auth/goauth/src/plugins/bearer/config"
 	"github.com/better-go-auth/goauth/src/plugins/org"
@@ -80,6 +81,9 @@ type SecurityEnvOptions struct {
 	OAuth *FakeOAuth
 	// Social mutates the social plugin config (only used with OAuth).
 	Social func(*socialconfig.SocialConfig)
+	// Admin, when true, registers the admin plugin (on the env's database) with AdminOptions.
+	Admin        bool
+	AdminOptions []admin.Option
 	// Plugins are extra plugins.
 	Plugins []plugin.Plugin
 	// Config mutates the core AuthConfig after the storage layout is applied.
@@ -96,6 +100,7 @@ type SecurityEnv struct {
 	// TwoFactorPlugin, OrgPlugin and OAuth are set when the matching option was given.
 	TwoFactorPlugin *twofactor.Plugin
 	OrgPlugin       *org.OrgPlugin
+	AdminPlugin     *admin.Plugin
 	OAuth           *FakeOAuth
 }
 
@@ -145,6 +150,14 @@ func NewSecurityEnv(t testing.TB, opts SecurityEnvOptions) *SecurityEnv {
 			opts.Social(&cfg)
 		}
 		srvOpts = append(srvOpts, compattest.WithPlugin(social.New(cfg)))
+	}
+	if opts.Admin {
+		adminPlugin, err := admin.NewWithGorm(db, opts.AdminOptions...)
+		if err != nil {
+			t.Fatalf("helpers: admin plugin: %v", err)
+		}
+		env.AdminPlugin = adminPlugin
+		srvOpts = append(srvOpts, compattest.WithPlugin(adminPlugin))
 	}
 	for _, p := range opts.Plugins {
 		srvOpts = append(srvOpts, compattest.WithPlugin(p))
@@ -327,6 +340,54 @@ func (u *TestUser) Cookie(name string) string {
 		}
 	}
 	return ""
+}
+
+// CreateAdmin signs up a user, gives it the "admin" role in the database and signs it in again in a fresh
+// browser, so its session carries the role. The env must have SecurityEnvOptions.Admin.
+func (e *SecurityEnv) CreateAdmin(t testing.TB, email string) *TestUser {
+	t.Helper()
+	if e.AdminPlugin == nil {
+		t.Fatal("helpers: CreateAdmin needs SecurityEnvOptions.Admin")
+	}
+	// Step 1: a normal user
+	u := e.SignUp(t, email)
+	// Step 2: promote it in the database
+	if err := e.DB.Model(&models.User{}).Where("id = ?", u.ID).Update("role", "admin").Error; err != nil {
+		t.Fatalf("helpers: promote admin: %v", err)
+	}
+	// Step 3: a fresh browser and session that sees the new role
+	adminUser := e.NewBrowser()
+	adminUser.ID, adminUser.Email, adminUser.Password = u.ID, u.Email, u.Password
+	if r := adminUser.SignIn(t); r.Status != http.StatusOK {
+		t.Fatalf("helpers: admin sign-in: %d %s", r.Status, r.Body)
+	}
+	return adminUser
+}
+
+// SignInNewBrowser signs u in again from a new browser (a second device) and returns that browser.
+func (u *TestUser) SignInNewBrowser(t testing.TB) *TestUser {
+	t.Helper()
+	b := u.env.NewBrowser()
+	b.ID, b.Email, b.Password = u.ID, u.Email, u.Password
+	if r := b.SignIn(t); r.Status != http.StatusOK {
+		t.Fatalf("helpers: sign-in from a second browser: %d %s", r.Status, r.Body)
+	}
+	return b
+}
+
+// CookieHeader returns the jar's better-auth cookies (session_token, session_data, dont_remember) as one
+// Cookie header value, e.g. to replay a browser's credentials after it was signed out.
+func (u *TestUser) CookieHeader(names ...string) string {
+	if len(names) == 0 {
+		names = []string{"session_token", "session_data", "dont_remember"}
+	}
+	var parts []string
+	for _, n := range names {
+		if v := u.Cookie(n); v != "" {
+			parts = append(parts, "better-auth."+n+"="+v)
+		}
+	}
+	return strings.Join(parts, "; ")
 }
 
 // DBSessionCount returns how many session rows the database holds for userID.

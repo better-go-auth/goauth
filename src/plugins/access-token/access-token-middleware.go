@@ -95,7 +95,7 @@ func (p *Plugin) buildMiddleware(authCfg config.AuthConfig) func(ctx huma.Contex
 								inner: innerCtx,
 								onBeforeWrite: func() {
 									// 1. Re-fetch the live session from cache/DB after the handler ran
-									latest, _ := p.resolveLiveSessionByID(innerCtx.Context(), sessionID, false)
+									latest, _ := p.resolveLiveSessionByID(innerCtx.Context(), sessionID, claims.UserID, false)
 									if latest == nil {
 										return
 									}
@@ -157,7 +157,7 @@ type accessVerdict struct {
 // HTTPMiddleware, so the two can never disagree: a JWT is accepted only when
 //   - it is a well-formed 3-segment JWT with a valid signature and expiry, and names a session (sid);
 //   - that session is not blacklisted (signed out / revoked) and still exists and is unexpired
-//     (resolveLiveSessionByID: sid cache fast path, DB fallback);
+//     (resolveLiveSessionByID: sid cache fast path, then the session manager in every storage layout);
 //   - the session belongs to the JWT's user.
 //
 // It returns ok=false for every other input.
@@ -179,7 +179,7 @@ func (p *Plugin) validateAccessClaims(ctx context.Context, raw, accessSecret str
 		TokenTeamID:  claims.ActiveTeamId,
 	}
 	// Step 3: Revocation check + live session lookup (cache fast-path with DB fallback)
-	sessWithUsr, sessToken := p.resolveLiveSessionByID(ctx, claims.SessionID, populateCache)
+	sessWithUsr, sessToken := p.resolveLiveSessionByID(ctx, claims.SessionID, claims.UserID, populateCache)
 	if sessWithUsr == nil {
 		return nil, false
 	}
@@ -198,8 +198,11 @@ func (p *Plugin) validateAccessClaims(ctx context.Context, raw, accessSecret str
 	return v, true
 }
 
-// resolveLiveSessionByID after a jwt token is verified, gets the token by session.id and checks if it is revoked
-func (p *Plugin) resolveLiveSessionByID(ctx context.Context, sessionID string, populateCache bool) (*dtos.SessionWithUser, string) {
+// resolveLiveSessionByID after a jwt token is verified, gets the token by session.id and checks if it is revoked.
+// userID (the JWT's user, may be "") lets it find the session with secondary storage only, where there is no
+// session row. Liveness is always decided by the session manager, so expiry, revocation and
+// PreserveSessionInDatabase behave exactly as for cookie sessions in every storage layout.
+func (p *Plugin) resolveLiveSessionByID(ctx context.Context, sessionID, userID string, populateCache bool) (*dtos.SessionWithUser, string) {
 	// Step 1: Reject blacklisted sessions
 	if p.secStorage != nil {
 		if _, exists, _ := p.secStorage.Get(ctx, sec_storage.RevokedSessionPrefix+sessionID); exists {
@@ -212,7 +215,33 @@ func (p *Plugin) resolveLiveSessionByID(ctx context.Context, sessionID string, p
 			return cached, cached.Session.Token
 		}
 	}
-	// Step 3: Fallback to DB session lookup
+	// Step 3: without a session manager (standalone use) only the DB row can answer
+	if p.sessionMgr == nil || p.sessionSvc == nil {
+		return p.resolveFromDBRow(ctx, sessionID, populateCache)
+	}
+	// Step 4: resolve the session id to its token (session row, or the user's active sessions with
+	//         secondary storage only)
+	tok := p.sessionSvc.ResolveSessionTokenFromStore(ctx, sessionID, userID)
+	if tok == "" {
+		return nil, ""
+	}
+	// Step 5: the session manager decides whether the session is live
+	sessWithUsr, err := p.sessionMgr.Get(ctx, tok)
+	if err != nil || sessWithUsr == nil || sessWithUsr.Session.ID != sessionID {
+		return nil, ""
+	}
+	// Step 6: backfill the sid index so the next request takes the fast path
+	if populateCache {
+		if ttl := time.Until(time.Time(sessWithUsr.Session.ExpiresAt)); ttl > 0 {
+			p.sessionSvc.BackfillSidIndex(ctx, sessionID, tok, ttl)
+		}
+	}
+	return sessWithUsr, tok
+}
+
+// resolveFromDBRow is the session-row lookup used when no session manager is wired.
+func (p *Plugin) resolveFromDBRow(ctx context.Context, sessionID string, populateCache bool) (*dtos.SessionWithUser, string) {
+	// Step 1: the row must exist and be unexpired
 	if p.repos == nil {
 		return nil, ""
 	}
@@ -220,27 +249,16 @@ func (p *Plugin) resolveLiveSessionByID(ctx context.Context, sessionID string, p
 	if err != nil || sess == nil || !sess.ExpiresAt.After(time.Now()) {
 		return nil, ""
 	}
-	var sessWithUsr *dtos.SessionWithUser
-	if p.sessionMgr != nil {
-		sessWithUsr, _ = p.sessionMgr.Get(ctx, sess.Token)
+	// Step 2: with its user
+	u, err := p.repos.FindUserByID(ctx, sess.UserID)
+	if err != nil || u == nil {
+		return nil, ""
 	}
-	if sessWithUsr == nil {
-		u, err := p.repos.FindUserByID(ctx, sess.UserID)
-		if err == nil && u != nil {
-			sessWithUsr = &dtos.SessionWithUser{
-				Session: dtos.SessionFromModel(sess),
-				User:    dtos.UserFromModel(u),
-			}
-		}
-	}
-	if sessWithUsr != nil && populateCache {
-		ttl := time.Until(sess.ExpiresAt)
-		if ttl > 0 {
-			if p.sessionSvc != nil {
-				p.sessionSvc.BackfillSidIndex(ctx, sess.ID, sess.Token, ttl)
-			} else if p.secStorage != nil {
-				_ = p.secStorage.Set(ctx, SidPrefix+sess.ID, sess.Token, ttl)
-			}
+	sessWithUsr := &dtos.SessionWithUser{Session: dtos.SessionFromModel(sess), User: dtos.UserFromModel(u)}
+	// Step 3: backfill the sid index
+	if populateCache && p.secStorage != nil {
+		if ttl := time.Until(sess.ExpiresAt); ttl > 0 {
+			_ = p.secStorage.Set(ctx, SidPrefix+sess.ID, sess.Token, ttl)
 		}
 	}
 	return sessWithUsr, sess.Token

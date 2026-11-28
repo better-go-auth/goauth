@@ -198,6 +198,9 @@ func (aus *AuthService) Login(ctx context.Context, input accesstokendtos.LoginDa
 	if err != nil {
 		return dtos.InternalErrMS[accesstokendtos.TokenResponse](err.Error()), err
 	}
+	// index sid -> token right away, so revoking by session id works in every storage layout
+	// (with secondary storage only there is no session row to look the id up in)
+	aus.SesSvc.setSidIndex(ctx, signInResult.Session.Session.ID, signInResult.Session.Session.Token, time.Time(signInResult.Session.Session.ExpiresAt))
 
 	// 5. The tokens, plus any cookies an interceptor let through (e.g. a rotated trust_device cookie)
 	return dtos.SuccessCreated(accesstokendtos.TokenResponse{
@@ -255,7 +258,7 @@ func (aus *AuthService) ResetToken(ctx context.Context, refreshToken string) (dt
 
 	// 4. the user must still be allowed to sign in
 	if usr.Banned && (usr.BanExpires == nil || usr.BanExpires.After(time.Now())) {
-		_ = aus.SesSvc.DeleteSession(ctx, session.ID)
+		_ = aus.SesSvc.DeleteSessionOf(ctx, session.ID, session.Token, session.UserID)
 		return dtos.BadReqM[accesstokendtos.TokenResponse](errors.ErrUserBanned.Message), errors.ErrUserBanned
 	}
 
@@ -285,7 +288,7 @@ func (aus *AuthService) Logout(ctx context.Context, refreshToken string) (dtos.G
 	}
 
 	// 3. delete session from storage and database
-	if err := aus.SesSvc.DeleteSession(ctx, session.ID); err != nil {
+	if err := aus.SesSvc.DeleteSessionOf(ctx, session.ID, session.Token, session.UserID); err != nil {
 		return dtos.InternalErrMS[bool](err.Error()), err
 	}
 	return dtos.SuccessCreated(true, 1), nil

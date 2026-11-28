@@ -121,6 +121,7 @@ func (mgr *Manager) Create(ctx context.Context, user *models.User, meta Meta, op
 		ActiveOrganizationID:   opt.ActiveOrganizationID,
 		ActiveOrganizationRole: opt.ActiveOrganizationRole,
 		ActiveOrganizationType: opt.ActiveOrganizationType,
+		ActiveTeamID:           opt.ActiveTeamID,
 		DeviceToken:            opt.DeviceToken,
 	}
 
@@ -182,6 +183,12 @@ func (mgr *Manager) Get(ctx context.Context, tok string) (*dtos.SessionWithUser,
 		if !mgr.storeInDB() {
 			return nil, nil
 		}
+		// 2d. with PreserveSessionInDatabase the DB rows are kept after revocation (an audit trail), so they
+		//     cannot tell a live session from a revoked one: like better-auth, a cache miss means no session.
+		//     (Without preserve the DB is authoritative and the fallback below covers cache evictions.)
+		if mgr.conf.PreserveSessionInDatabase {
+			return nil, nil
+		}
 	}
 
 	// 3. validate token format (reject non-token formats like legacy 64-hex hashes)
@@ -203,21 +210,31 @@ func (mgr *Manager) Get(ctx context.Context, tok string) (*dtos.SessionWithUser,
 		return nil, mgr.Delete(ctx, tok)
 	}
 
-	// 6. load the associated user from the user repository
+	// 6. load the associated user from the user repository; a missing user means no session, but any
+	//    other error (DB down, timeout) is returned so callers answer 5xx instead of "signed out"
 	user, err := mgr.usersRepo.FindUserByID(ctx, s.UserID)
-	if err != nil || user == nil {
+	if err != nil {
+		if isNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("sessions: get user: %w", err)
+	}
+	if user == nil {
 		return nil, nil
 	}
 
 	// 7. construct session with user DTO
 	sw := &dtos.SessionWithUser{Session: dtos.SessionFromModel(s), User: dtos.UserFromModel(user)}
 
-	// 8. backfill secondary storage cache with the loaded session
+	// 8. backfill secondary storage cache with the loaded session, and add it to the user's
+	//    active-sessions index so DeleteUserSessions and RefreshUser see the backfilled entry too
 	if mgr.secStore != nil {
 		if err := mgr.cache(ctx, sw); err != nil {
 			logger.ErrorCtx(ctx, "sessions: cache backfill failed", err, nil)
 			slog.Warn("sessions: cache backfill failed", "err", err)
 			incCacheError(ctx)
+		} else {
+			mgr.trackActive(ctx, s.UserID, tok, s.ExpiresAt)
 		}
 	}
 
@@ -229,6 +246,11 @@ func (mgr *Manager) Get(ctx context.Context, tok string) (*dtos.SessionWithUser,
 func (mgr *Manager) ShouldRefresh(sw *dtos.SessionWithUser, dontRemember bool) bool {
 	// 1. skip refresh if session is nil, dontRemember is true, or session refresh is disabled in config
 	if sw == nil || dontRemember || mgr.conf.DisableSessionRefresh {
+		return false
+	}
+	// 1b. impersonation sessions keep the short lifetime they were created with (admin
+	//     ImpersonationSessionExpiresIn); refreshing would push them to now + Session.ExpiresIn
+	if sw.Session.ImpersonatedBy != nil && *sw.Session.ImpersonatedBy != "" {
 		return false
 	}
 
@@ -326,12 +348,7 @@ func (mgr *Manager) Delete(ctx context.Context, tok string) error {
 	if mgr.secStore != nil {
 		if sw, _ := mgr.fromStore(ctx, tok); sw != nil {
 			userID = sw.Session.UserID
-			revokedSession = &models.Session{
-				Base:      models.Base{ID: sw.Session.ID, CreatedAt: time.Time(sw.Session.CreatedAt), UpdatedAt: time.Time(sw.Session.UpdatedAt)},
-				Token:     tok,
-				UserID:    sw.Session.UserID,
-				ExpiresAt: time.Time(sw.Session.ExpiresAt),
-			}
+			revokedSession = sessionModelFromCache(sw, tok)
 		}
 		if err := mgr.secStore.Delete(ctx, tok); err != nil {
 			return fmt.Errorf("sessions: delete cached: %w", err)
@@ -348,7 +365,7 @@ func (mgr *Manager) Delete(ctx context.Context, tok string) error {
 				revokedSession = s
 			}
 		}
-		if !(mgr.secStore != nil && mgr.conf.PreserveSessionInDatabase) {
+		if mgr.dbIsAuthoritative() {
 			if err := mgr.sessionsRepo.DeleteSession(ctx, tok); err != nil {
 				return fmt.Errorf("sessions: delete: %w", err)
 			}
@@ -365,12 +382,16 @@ func (mgr *Manager) Delete(ctx context.Context, tok string) error {
 	return nil
 }
 
-// DeleteUserSessions revokes every session of userID (including legacy JWT sessions in the database).
+// DeleteUserSessions revokes every session of userID (including legacy JWT sessions in the database) and
+// fires the SessionRevoked hooks for each removed session (so, e.g., the access-token blacklist applies).
 func (mgr *Manager) DeleteUserSessions(ctx context.Context, userID string) error {
-	// 1. delete all cached sessions in secondary storage and delete user active index
+	// 1. collect the sessions to revoke before deleting anything (the hooks need their id and token)
+	revoked := mgr.userSessionsToRevoke(ctx, userID)
+
+	// 2. delete all cached sessions in secondary storage and delete user active index
 	if mgr.secStore != nil {
-		for _, e := range mgr.activeList(ctx, userID) {
-			if err := mgr.secStore.Delete(ctx, e.Token); err != nil {
+		for _, rs := range revoked {
+			if err := mgr.secStore.Delete(ctx, rs.Token); err != nil {
 				logger.ErrorCtx(ctx, "sessions: delete cached token failed", err, nil)
 				slog.Warn("sessions: delete cached token failed", "err", err)
 				incCacheError(ctx)
@@ -381,13 +402,73 @@ func (mgr *Manager) DeleteUserSessions(ctx context.Context, userID string) error
 		}
 	}
 
-	// 2. delete all session rows for user from database (unless preserve is configured)
-	if mgr.storeInDB() && !(mgr.secStore != nil && mgr.conf.PreserveSessionInDatabase) {
+	// 3. delete all session rows for user from database (unless preserve is configured)
+	if mgr.dbIsAuthoritative() {
 		if err := mgr.sessionsRepo.DeleteUserSessions(ctx, userID); err != nil {
 			return fmt.Errorf("sessions: delete user sessions: %w", err)
 		}
 	}
+
+	// 4. trigger the SessionRevoked lifecycle hook once per revoked session (like Delete, a hook failure
+	//    does not undo the revocation)
+	if mgr.hooks != nil {
+		for _, rs := range revoked {
+			if err := mgr.hooks.TriggerSessionRevoked(ctx, rs); err != nil {
+				slog.Warn("sessions: session revoked hook failed", "userID", userID, "err", err)
+			}
+		}
+	}
 	return nil
+}
+
+// userSessionsToRevoke lists the sessions DeleteUserSessions removes: the cached ones from the
+// active-sessions index and, when the DB is authoritative, every DB row (which also catches cache entries
+// that never made it into the index). Each token appears once.
+func (mgr *Manager) userSessionsToRevoke(ctx context.Context, userID string) []*models.Session {
+	var out []*models.Session
+	seen := map[string]bool{}
+	add := func(s *models.Session) {
+		if s == nil || s.Token == "" || seen[s.Token] {
+			return
+		}
+		seen[s.Token] = true
+		out = append(out, s)
+	}
+
+	// Step 1: the active-sessions index of secondary storage
+	if mgr.secStore != nil {
+		for _, e := range mgr.activeList(ctx, userID) {
+			rs := &models.Session{Token: e.Token, UserID: userID, ExpiresAt: time.UnixMilli(e.ExpiresAt)}
+			if sw, _ := mgr.fromStore(ctx, e.Token); sw != nil {
+				rs = sessionModelFromCache(sw, e.Token)
+			}
+			add(rs)
+		}
+	}
+
+	// Step 2: the DB rows (only when they are live sessions, not a preserved audit trail)
+	if mgr.dbIsAuthoritative() && mgr.sessionsRepo != nil {
+		rows, err := mgr.sessionsRepo.ListSessions(ctx, userID)
+		if err != nil {
+			slog.Warn("sessions: list user sessions for revocation failed", "userID", userID, "err", err)
+		}
+		for i := range rows {
+			row := rows[i]
+			add(&row)
+		}
+	}
+	return out
+}
+
+// sessionModelFromCache builds the session model passed to SessionRevoked hooks from a cached session.
+func sessionModelFromCache(sw *dtos.SessionWithUser, tok string) *models.Session {
+	return &models.Session{
+		Base:           models.Base{ID: sw.Session.ID, CreatedAt: time.Time(sw.Session.CreatedAt), UpdatedAt: time.Time(sw.Session.UpdatedAt)},
+		Token:          tok,
+		UserID:         sw.Session.UserID,
+		ExpiresAt:      time.Time(sw.Session.ExpiresAt),
+		ImpersonatedBy: sw.Session.ImpersonatedBy,
+	}
 }
 
 // Deprecated: Use UpdatePatch instead to avoid map allocations.
@@ -528,8 +609,9 @@ func (mgr *Manager) List(ctx context.Context, userID string) ([]dtos.SessionData
 	now := mgr.now()
 	out := []dtos.SessionData{}
 
-	// 1. if not storing in DB, load active sessions from secondary storage list
-	if !mgr.storeInDB() {
+	// 1. if not storing in DB — or the DB only keeps a preserved audit trail (PreserveSessionInDatabase) —
+	//    load active sessions from secondary storage list, like better-auth
+	if !mgr.dbIsAuthoritative() {
 		for _, e := range mgr.activeList(ctx, userID) {
 			if sw, _ := mgr.fromStore(ctx, e.Token); sw != nil && time.Time(sw.Session.ExpiresAt).After(now) {
 				out = append(out, sw.Session)

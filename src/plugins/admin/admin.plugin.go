@@ -180,6 +180,7 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 		svc.SetAuthConfig(ictx.Config)
 
 		svc.SetSessionService(ictx.SessionManager)
+		svc.SetSecondaryStorage(ictx.SecondaryStorage)
 
 		if ictx.Hooks != nil {
 			ictx.Hooks.Register(p.hookService)

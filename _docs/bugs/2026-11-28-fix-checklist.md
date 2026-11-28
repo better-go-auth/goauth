@@ -16,16 +16,17 @@
 - [x] 1.3 (N2) access-token `HTTPMiddleware` checks the blacklist and live session. Tests: `TestHTTPMiddleware_RejectsRevokedSessions`, `TestHTTPMiddleware_RejectsMalformedTokens`, `TestHTTPMiddleware_ParityAcrossStorageModes`, `TestHTTPMiddleware_ContextValues` (src/tests/security/access_token_middleware_test.go)
 
 ## Phase 2: Revocation and session integrity
-- [ ] 2.1 (A HIGH-02 / C1) No DB fallback with `PreserveSessionInDatabase` plus secondary storage. Tests:
-- [ ] 2.2 (A Medium 5b) `Get` backfill calls `trackActive`. Tests:
-- [ ] 2.3 (C4) `Get` returns DB errors instead of "no session"; cookies are not cleared on 5xx. Tests:
-- [ ] 2.4 (A HIGH-05) Admin revoke goes through `sessionMgr.Delete`; secondary storage is wired; `DeleteUserSessions` fires `SessionRevoked`. Tests:
-- [ ] 2.5 (N4) The admin ban hook fails closed on DB errors. Tests:
-- [ ] 2.6 (A HIGH-03) Cookie cache respects `Session.ExpiresAt`; refresh re-validates. Tests:
-- [ ] 2.7 (N15) `ReplaceSession` copies `ActiveTeamID` and returns the `Delete` error. Tests:
-- [ ] 2.8 (N10) `TriggerSessionRevoked` / `TriggerUserDeleted` run every hook and join the errors. Tests:
-- [ ] 2.9 (A Medium 5a) Refresh keeps `dontRemember`. Tests:
-- [ ] 2.10 (C10) Impersonation defaults to 1h; impersonation sessions are not refreshed. Tests:
+- [x] 2.1 (A HIGH-02 / C1) No DB fallback with `PreserveSessionInDatabase` plus secondary storage (`Get` and `List`; without preserve the DB fallback stays for cache evictions). Tests: `TestPreserveSessionInDatabase_RevokedSessionIsNotResurrected`, `TestStoreInDatabaseWithoutPreserve_CacheEvictionFallsBack` (src/app/services/session/manager_revocation_test.go); `TestRevocationMatrix` (db+secondary+preserve column, src/tests/security/revocation_matrix_test.go)
+- [x] 2.2 (A Medium 5b) `Get` backfill calls `trackActive`; `DeleteUserSessions` also deletes the cache entries of every DB row. Tests: `TestGetBackfill_IsTrackedAndRevokedByDeleteUserSessions`, `TestDeleteUserSessions_RemovesUntrackedCacheEntries` (src/app/services/session/manager_revocation_test.go)
+- [x] 2.3 (C4) `Get` returns DB errors instead of "no session"; cookies are not cleared on 5xx. Tests: `TestGet_UserLookupErrorIsReturned` (src/app/services/session/manager_revocation_test.go), `TestGetSession_DBErrorIs5xxAndKeepsCookies` (src/tests/security/session_integrity_test.go)
+- [x] 2.4 (A HIGH-05) Admin revoke goes through `sessionMgr.Delete` (id resolved to token first); secondary storage is wired; `DeleteUserSessions` fires `SessionRevoked` per session. Tests: `TestAdminRevokeUserSession_GoesThroughSessionManager` (src/tests/security/session_integrity_test.go), `TestDeleteUserSessions_FiresSessionRevokedPerSession` (src/app/services/session/manager_revocation_test.go), `TestRevocationMatrix` (admin rows)
+- [x] 2.5 (N4) The admin ban hook fails closed on DB errors (not-found users still pass). Tests: `TestBeforeSessionCreate_BanCheck` (src/plugins/admin/services/hooks_ban_test.go)
+- [x] 2.6 (A HIGH-03) Cookie cache respects `Session.ExpiresAt` (read rejected, expiry and Max-Age capped); RefreshCache re-validates through the session manager instead of re-issuing statelessly. Tests: `TestCookieCache_RejectsPayloadOfExpiredSession`, `TestCookieCache_ExpiryIsCappedAtSessionExpiry`, `TestCookieCache_RefreshWindowUsesClock` (src/providers/cookies/cookie_cache_expiry_test.go), `TestCookieCache_ExpiredSessionIsRejectedAndNeverRefreshedPastExpiry` (src/tests/security/session_integrity_test.go), `TestRevocationMatrix` (cookie cache column)
+- [x] 2.7 (N15) `ReplaceSession` copies `ActiveTeamID` and returns the `Delete` error (undoing the replacement). Tests: `TestReplaceSession_CopiesActiveTeamAndOrg`, `TestReplaceSession_ReturnsDeleteError` (src/plugins/pluginkit/replace_session_test.go), `TestCreate_CarriesActiveTeamID` (src/app/services/session/manager_revocation_test.go)
+- [x] 2.8 (N10) `TriggerSessionRevoked` / `TriggerUserDeleted` run every hook and join the errors. Tests: `TestTriggerSessionRevoked_RunsAllHooksAndJoinsErrors`, `TestTriggerUserDeleted_RunsAllHooksAndJoinsErrors` (src/plugins/hooks_join_test.go)
+- [x] 2.9 (A Medium 5a) Refresh keeps `dontRemember`. Tests: `TestGetSession_DontRememberKeepsBrowserSessionCookies` (src/tests/security/session_integrity_test.go; guard only: get-session never slides dont_remember sessions, so the old hard-coded `false` was unreachable over HTTP and this test also passes on the pre-fix code)
+- [x] 2.10 (C10) Impersonation defaults to 1h; impersonation sessions are not refreshed. Tests: `TestShouldRefresh_SkipsImpersonationSessions` (src/app/services/session/manager_revocation_test.go), `TestImpersonation_DefaultsToOneHourAndIsNotExtended` (src/tests/security/session_integrity_test.go)
+- [x] 2.11 (found in Phase 1) access-token refresh tokens and access JWTs work with secondary storage only (sessions resolved through the session manager in every layout); Phase 1 skips removed. Tests: `TestAccessToken_RefreshAndJWTInEveryStorageLayout` (src/tests/security/session_integrity_test.go); `TestHTTPMiddleware_RejectsRevokedSessions`, `TestAccessTokenLogin_TwoFactorUserGetsChallengeNotTokens`, `TestAccessTokenLogin_NonTwoFactorUserGetsTokensWithMeta` now run every step in all 4 layouts; `TestRevocationMatrix` (access JWT probe)
 
 ## Phase 3: Org authorization
 - [ ] 3.1 (N3) Creator-role guard on update-member-role and invite; role existence check. Tests:
@@ -66,3 +67,6 @@
 - [ ] `go test ./...` (minus `src/tests/compat`) passes
 - [ ] `go test -race ./src/...` passes
 - [ ] `src/tests/compat` (Node) passes, or the failure is recorded as environment-only
+
+## Known limitations (left open on purpose)
+- Phase 2: admin `revoke-user-session` **by session id** (a goauth-only form; better-auth takes `sessionToken`) cannot find the session with secondary-storage-only sessions, because there is no DB row to map the id to a token. The request reports success but the session survives. Revoking by `sessionToken` works in every layout. Skipped cell: `TestRevocationMatrix` "admin revoke by id / secondary-only".

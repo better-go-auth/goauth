@@ -29,7 +29,11 @@ func (s *AdminService) ListUserSessions(ctx context.Context, input admindtos.Adm
 }
 
 // RevokeUserSession invalidates a specific session for a user.
+//
+// It goes through the session manager (when wired), like every other revocation: the session leaves the DB,
+// secondary storage and the active-sessions index, and the SessionRevoked hooks run (access-token blacklist).
 func (s *AdminService) RevokeUserSession(ctx context.Context, input admindtos.AdminRevokeUserSessionInput, _ string) error {
+	// Step 1: read the token / id (one is required)
 	var token, id string
 	if input.SessionToken != nil {
 		token = *input.SessionToken
@@ -41,14 +45,36 @@ func (s *AdminService) RevokeUserSession(ctx context.Context, input admindtos.Ad
 		return autherr.New(autherr.BadRequest, "sessionToken or id is required", http.StatusBadRequest)
 	}
 
+	// Step 2: the session manager revokes by token, so resolve an id to its token first
+	if s.sessionMgr != nil {
+		if token == "" {
+			sess, err := s.adminRepo.GetSessionByID(ctx, id)
+			if err != nil {
+				if autherr.IsNotFound(err) {
+					// nothing to revoke (better-auth answers success for unknown sessions too)
+					return nil
+				}
+				return fmt.Errorf("adminsvc: revoke session: %w", err)
+			}
+			if sess == nil {
+				return nil
+			}
+			token = sess.Token
+		}
+		// Step 3: revoke through the manager (DB row, cache, active index, SessionRevoked hooks)
+		if err := s.sessionMgr.Delete(ctx, token); err != nil {
+			return fmt.Errorf("adminsvc: revoke session: %w", err)
+		}
+		return nil
+	}
+
+	// Step 4: no session manager (standalone use): delete the row and the cached copy directly
 	if err := s.adminRepo.RevokeUserSession(ctx, id, token); err != nil {
 		return fmt.Errorf("adminsvc: revoke session: %w", err)
 	}
-
 	if store := s.secondaryStorage; store != nil && token != "" {
 		_ = store.Delete(ctx, token)
 	}
-
 	return nil
 }
 
@@ -58,12 +84,14 @@ func (s *AdminService) RevokeUserSessions(ctx context.Context, input admindtos.A
 		return autherr.New(autherr.BadRequest, "userId is required", http.StatusBadRequest)
 	}
 
-	deleteSecondaryStorageSessions(s.secondaryStorage, input.UserID)
+	// the session manager clears secondary storage itself and needs the active-sessions index to fire the
+	// SessionRevoked hooks, so the raw cache cleanup runs only without it
 	if s.sessionMgr != nil {
 		if err := s.sessionMgr.DeleteUserSessions(ctx, input.UserID); err != nil {
 			return fmt.Errorf("adminsvc: revoke user sessions: %w", err)
 		}
 	} else {
+		deleteSecondaryStorageSessions(s.secondaryStorage, input.UserID)
 		if err := s.adminRepo.RevokeUserSessions(ctx, input.UserID); err != nil {
 			return fmt.Errorf("adminsvc: revoke user sessions: %w", err)
 		}

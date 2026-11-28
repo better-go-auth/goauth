@@ -107,10 +107,12 @@ func login(t *testing.T, env *helpers.SecurityEnv, label string) *loggedIn {
 		t.Fatalf("login: %d %s", r.Status, r.Body)
 	}
 	l := &loggedIn{user: u, access: out.Body.AuthTokens.AccessToken, refresh: out.Body.AuthTokens.RefreshToken}
-	var s models.Session
-	if err := env.DB.Where("token = ?", l.refresh).Take(&s).Error; err == nil {
-		l.session = &s
+	// the session as the session manager sees it (works in every storage layout, also without a DB row)
+	sw, err := env.Auth.Sessions().Get(t.Context(), l.refresh)
+	if err != nil || sw == nil {
+		t.Fatalf("login: session of the refresh token: %v", err)
 	}
+	l.session = &models.Session{Base: models.Base{ID: sw.Session.ID}, Token: sw.Session.Token, UserID: sw.Session.UserID}
 	return l
 }
 
@@ -128,13 +130,10 @@ func sign(t *testing.T, env *helpers.SecurityEnv, claims token.CustomClaims, ttl
 	return raw
 }
 
-// dbModes are the layouts in which access JWTs work at all (see accessTokensNeedDB).
-var dbModes = []helpers.SessionStorageMode{helpers.StorageDBOnly, helpers.StorageBoth, helpers.StorageBothPreserve}
-
 // TestHTTPMiddleware_RejectsRevokedSessions is the N2 regression: before the fix HTTPMiddleware checked only
 // the JWT signature, so these revoked JWTs kept setting CtxClaims until they expired.
 func TestHTTPMiddleware_RejectsRevokedSessions(t *testing.T) {
-	for _, mode := range dbModes {
+	for _, mode := range helpers.AllSessionStorageModes {
 		t.Run(string(mode), func(t *testing.T) {
 			env := helpers.NewSecurityEnv(t, helpers.SecurityEnvOptions{Storage: mode})
 			pr := newProbes(t, env)
@@ -161,11 +160,6 @@ func TestHTTPMiddleware_RejectsRevokedSessions(t *testing.T) {
 				pr.expect(t, "revoked", "Bearer "+l.access, false)
 			})
 			t.Run("banned user (sessions deleted)", func(t *testing.T) {
-				if mode == helpers.StorageBothPreserve {
-					// DeleteUserSessions fires no SessionRevoked (no blacklist) and the preserved row is
-					// resurrected: findings A HIGH-02 / C1 and A HIGH-05, fix plan items 2.1 and 2.4 (Phase 2).
-					t.Skip("revocation with PreserveSessionInDatabase is Phase 2 (items 2.1 / 2.4)")
-				}
 				l := login(t, env, "banned")
 				if err := env.DB.Model(&models.User{}).Where("id = ?", l.user.ID).Update("banned", true).Error; err != nil {
 					t.Fatal(err)
@@ -177,13 +171,14 @@ func TestHTTPMiddleware_RejectsRevokedSessions(t *testing.T) {
 			})
 			t.Run("logout through /logout semantics (session service)", func(t *testing.T) {
 				l := login(t, env, "logout")
-				if l.session == nil {
-					t.Skip("no session row")
-				}
 				if err := atPlugin(t, env).SessionService().DeleteSession(ctx, l.session.ID); err != nil {
 					t.Fatal(err)
 				}
 				pr.expect(t, "deleted via DeleteSession", "Bearer "+l.access, false)
+				// the session itself is gone too, not only its JWTs (every layout, secondary storage only included)
+				if got, _ := env.Auth.Sessions().Get(ctx, l.refresh); got != nil {
+					t.Fatal("DeleteSession left the session live")
+				}
 			})
 			if mode != helpers.StorageDBOnly {
 				t.Run("blacklisted sid with a live session", func(t *testing.T) {
@@ -256,7 +251,7 @@ func TestHTTPMiddleware_RejectsMalformedTokens(t *testing.T) {
 }
 
 // TestHTTPMiddleware_ParityAcrossStorageModes asserts both middlewares give the same verdict for the same
-// inputs in every storage layout (including secondary-only, where access JWTs are never accepted).
+// inputs in every storage layout.
 func TestHTTPMiddleware_ParityAcrossStorageModes(t *testing.T) {
 	forEachStorage(t, func(t *testing.T, mode helpers.SessionStorageMode) {
 		env := helpers.NewSecurityEnv(t, helpers.SecurityEnvOptions{Storage: mode})

@@ -35,23 +35,27 @@
 ## Phase 2: Revocation and session integrity (2–3 days)
 All of these are "a revoked session keeps working" bugs, so fix them together and test them with one table-driven test.
 
-- [ ] **2.1** (A HIGH-02 / C1) Fix `PreserveSessionInDatabase` resurrection:
+- [x] **2.1** (A HIGH-02 / C1) Fix `PreserveSessionInDatabase` resurrection:
   - In `Manager.Get` and `Manager.List`, skip the DB fallback when `secStore != nil && PreserveSessionInDatabase` (match better-auth: a cache miss means no session).
   - Make `Delete` write nothing new.
   - File: `app/services/session/manager.go`.
-- [ ] **2.2** (A Medium 5b, upgraded to High) Call `mgr.trackActive` in `Get`'s backfill (`manager.go:216-222`), so `DeleteUserSessions` and `RefreshUser` see backfilled sessions.
-- [ ] **2.3** (C4) In `Get` step 6, return the error when `FindUserByID` fails with something other than not-found, instead of `nil, nil`. Check that `session_routes.go:85` does not clear cookies on a 5xx.
-- [ ] **2.4** (A HIGH-05) Route admin `RevokeUserSession` through `sessionMgr.Delete`, resolving id to token first. Wire `SecondaryStorage` into the admin service in `admin.plugin.go`. Fire `TriggerSessionRevoked` for every session in `DeleteUserSessions`.
-- [ ] **2.5** (N4) Admin `BeforeSessionCreate`: return a non-not-found `err` instead of allowing the session (fail closed).
-- [ ] **2.6** (A HIGH-03) Cookie cache:
+- [x] **2.2** (A Medium 5b, upgraded to High) Call `mgr.trackActive` in `Get`'s backfill (`manager.go:216-222`), so `DeleteUserSessions` and `RefreshUser` see backfilled sessions.
+- [x] **2.3** (C4) In `Get` step 6, return the error when `FindUserByID` fails with something other than not-found, instead of `nil, nil`. Check that `session_routes.go:85` does not clear cookies on a 5xx.
+- [x] **2.4** (A HIGH-05) Route admin `RevokeUserSession` through `sessionMgr.Delete`, resolving id to token first. Wire `SecondaryStorage` into the admin service in `admin.plugin.go`. Fire `TriggerSessionRevoked` for every session in `DeleteUserSessions`.
+- [x] **2.5** (N4) Admin `BeforeSessionCreate`: return a non-not-found `err` instead of allowing the session (fail closed).
+- [x] **2.6** (A HIGH-03) Cookie cache:
   - In `ReadSessionData`, reject a payload whose `Session.ExpiresAt` has passed.
   - Cap `session_data` expiry at `Session.ExpiresAt`.
   - Make `RefreshCache` re-validate against `Manager.Get` at least once per `UpdateAge`.
   - Files: `providers/cookies/cookie_cache.go`, `session_routes.go`.
-- [ ] **2.7** (N15) `pluginkit.ReplaceSession`: copy `ActiveTeamID`, and return the old session's `Delete` error.
-- [ ] **2.8** (N10) Make `TriggerSessionRevoked` and `TriggerUserDeleted` run every hook and return `errors.Join` of the failures.
-- [ ] **2.9** (A Medium 5a) Pass `dontRemember` to `SessionCookiesWithData` on refresh (`session_routes.go:94`).
-- [ ] **2.10** (C10) Default `ImpersonationSessionExpiresIn` to 1h. In `ShouldRefresh`, skip refresh for sessions with `ImpersonatedBy` set (or store each session's own lifetime).
+- [x] **2.7** (N15) `pluginkit.ReplaceSession`: copy `ActiveTeamID`, and return the old session's `Delete` error.
+- [x] **2.8** (N10) Make `TriggerSessionRevoked` and `TriggerUserDeleted` run every hook and return `errors.Join` of the failures.
+- [x] **2.9** (A Medium 5a) Pass `dontRemember` to `SessionCookiesWithData` on refresh (`session_routes.go:94`).
+- [x] **2.10** (C10) Default `ImpersonationSessionExpiresIn` to 1h. In `ShouldRefresh`, skip refresh for sessions with `ImpersonatedBy` set (or store each session's own lifetime).
+- [x] **2.11** (found in Phase 1) Access-token refresh tokens and access JWTs with secondary storage only:
+  - Resolve sessions through the session manager (`Get`, `List`) instead of the DB session table (`resolveLiveSessionByID`, `FindByRefreshToken`, `RefreshTokens`, `DeleteSession`), so all four storage layouts work and `PreserveSessionInDatabase` rows never revive a session.
+  - Index `sid -> token` at `/login`; remove the Phase 1 test skips for secondary-only and preserve.
+  - Files: `plugins/access-token/access-token-middleware.go`, `access-token-signout.go`, `services/serv.session.go`, `services/serv.auth.go`; `ISessionManager.List`.
 
 **Done when:** one test table covers sign-out, revoke, ban, password-reset revoke and admin revoke across {DB only, secondary storage only, both, both plus preserve}, and in every case the old token gets "no session".
 

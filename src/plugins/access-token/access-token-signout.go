@@ -155,7 +155,7 @@ func (p *Plugin) sessionFromAccessJWT(ctx context.Context, raw, accessSecret str
 		return nil
 	}
 	// Step 2: the session must still be alive (not blacklisted, not expired)
-	sessWithUsr, tok := p.resolveLiveSessionByID(ctx, claims.SessionID, false)
+	sessWithUsr, tok := p.resolveLiveSessionByID(ctx, claims.SessionID, claims.UserID, false)
 	if sessWithUsr == nil {
 		return nil
 	}
@@ -205,16 +205,26 @@ func (p *Plugin) revokeSessionDirectly(ctx context.Context, cred *signOutCredent
 	if p.sessionSvc == nil {
 		return
 	}
-	// Step 1: resolve the session id when only the token is known
+	// Step 1: resolve the session id when only the token is known (session manager first: it works with
+	// secondary storage only too)
 	sessionID := cred.sessionID
+	if sessionID == "" && p.sessionMgr != nil && cred.token != "" {
+		if sw, _ := p.sessionMgr.Get(ctx, cred.token); sw != nil {
+			sessionID = sw.Session.ID
+		}
+	}
 	if sessionID == "" && p.repos != nil {
 		if s, _ := p.repos.FindSession(ctx, cred.token); s != nil {
 			sessionID = s.ID
 		}
 	}
 	if sessionID == "" {
+		// Step 1b: no id, but the token alone is enough for the session manager
+		if p.sessionMgr != nil && cred.token != "" {
+			_ = p.sessionMgr.Delete(ctx, cred.token)
+		}
 		return
 	}
 	// Step 2: delete it; like core sign-out, a failed delete does not fail the request
-	_ = p.sessionSvc.DeleteSession(ctx, sessionID)
+	_ = p.sessionSvc.DeleteSessionOf(ctx, sessionID, cred.token, "")
 }
