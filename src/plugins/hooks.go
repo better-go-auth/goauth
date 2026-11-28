@@ -368,14 +368,18 @@ func (h *DefaultHookRegistry) OnActiveOrgChanged(fn func(ctx context.Context, us
 }
 
 func (h *DefaultHookRegistry) TriggerBeforeUserCreate(ctx context.Context, user *models.User) error {
+	// copy the hook lists so the callbacks run without holding the lock: a callback may register hooks
+	// (which needs the write lock) or trigger other hooks
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	for _, s := range h.services {
+	services := append([]HookService(nil), h.services...)
+	fns := append([]func(ctx context.Context, user *models.User) error(nil), h.beforeUserCreate...)
+	h.mu.RUnlock()
+	for _, s := range services {
 		if err := s.BeforeUserCreate(ctx, user); err != nil {
 			return err
 		}
 	}
-	for _, fn := range h.beforeUserCreate {
+	for _, fn := range fns {
 		if err := fn(ctx, user); err != nil {
 			return err
 		}
@@ -384,14 +388,18 @@ func (h *DefaultHookRegistry) TriggerBeforeUserCreate(ctx context.Context, user 
 }
 
 func (h *DefaultHookRegistry) TriggerAfterUserCreate(ctx context.Context, user *models.User) error {
+	// copy the hook lists so the callbacks run without holding the lock: a callback may register hooks
+	// (which needs the write lock) or trigger other hooks
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	for _, s := range h.services {
+	services := append([]HookService(nil), h.services...)
+	fns := append([]func(ctx context.Context, user *models.User) error(nil), h.afterUserCreate...)
+	h.mu.RUnlock()
+	for _, s := range services {
 		if err := s.AfterUserCreate(ctx, user); err != nil {
 			return err
 		}
 	}
-	for _, fn := range h.afterUserCreate {
+	for _, fn := range fns {
 		if err := fn(ctx, user); err != nil {
 			return err
 		}
@@ -402,17 +410,21 @@ func (h *DefaultHookRegistry) TriggerAfterUserCreate(ctx context.Context, user *
 // TriggerUserDeleted runs every UserDeleted hook, even when an earlier one fails, and returns the
 // failures joined (errors.Join). A failing plugin must not skip the cleanup of the others.
 func (h *DefaultHookRegistry) TriggerUserDeleted(ctx context.Context, userID string) error {
+	// copy the hook lists so the callbacks run without holding the lock: a callback may register hooks
+	// (which needs the write lock) or trigger other hooks
 	h.mu.RLock()
-	defer h.mu.RUnlock()
+	services := append([]HookService(nil), h.services...)
+	fns := append([]func(ctx context.Context, userID string) error(nil), h.userDeleted...)
+	h.mu.RUnlock()
 	var errs []error
 	// Step 1: every HookService
-	for _, s := range h.services {
+	for _, s := range services {
 		if err := s.UserDeleted(ctx, userID); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	// Step 2: every registered callback
-	for _, fn := range h.userDeleted {
+	for _, fn := range fns {
 		if err := fn(ctx, userID); err != nil {
 			errs = append(errs, err)
 		}
@@ -422,14 +434,18 @@ func (h *DefaultHookRegistry) TriggerUserDeleted(ctx context.Context, userID str
 }
 
 func (h *DefaultHookRegistry) TriggerUserBanned(ctx context.Context, userID string, reason *string) error {
+	// copy the hook lists so the callbacks run without holding the lock: a callback may register hooks
+	// (which needs the write lock) or trigger other hooks
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	for _, s := range h.services {
+	services := append([]HookService(nil), h.services...)
+	fns := append([]func(ctx context.Context, userID string, reason *string) error(nil), h.userBanned...)
+	h.mu.RUnlock()
+	for _, s := range services {
 		if err := s.UserBanned(ctx, userID, reason); err != nil {
 			return err
 		}
 	}
-	for _, fn := range h.userBanned {
+	for _, fn := range fns {
 		if err := fn(ctx, userID, reason); err != nil {
 			return err
 		}
@@ -438,14 +454,18 @@ func (h *DefaultHookRegistry) TriggerUserBanned(ctx context.Context, userID stri
 }
 
 func (h *DefaultHookRegistry) TriggerBeforeSessionCreate(ctx context.Context, session *models.Session, claims *token.CustomClaims) error {
+	// copy the hook lists so the callbacks run without holding the lock: a callback may register hooks
+	// (which needs the write lock) or trigger other hooks
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	for _, s := range h.services {
+	services := append([]HookService(nil), h.services...)
+	fns := append([]func(ctx context.Context, session *models.Session, claims *token.CustomClaims) error(nil), h.beforeSessionCreate...)
+	h.mu.RUnlock()
+	for _, s := range services {
 		if err := s.BeforeSessionCreate(ctx, session, claims); err != nil {
 			return err
 		}
 	}
-	for _, fn := range h.beforeSessionCreate {
+	for _, fn := range fns {
 		if err := fn(ctx, session, claims); err != nil {
 			return err
 		}
@@ -456,17 +476,21 @@ func (h *DefaultHookRegistry) TriggerBeforeSessionCreate(ctx context.Context, se
 // TriggerSessionRevoked runs every SessionRevoked hook, even when an earlier one fails, and returns the
 // failures joined (errors.Join). One failing plugin must not skip, e.g., the access-token blacklist.
 func (h *DefaultHookRegistry) TriggerSessionRevoked(ctx context.Context, session *models.Session) error {
+	// copy the hook lists so the callbacks run without holding the lock: a callback may register hooks
+	// (which needs the write lock) or trigger other hooks
 	h.mu.RLock()
-	defer h.mu.RUnlock()
+	services := append([]HookService(nil), h.services...)
+	fns := append([]func(ctx context.Context, session *models.Session) error(nil), h.sessionRevoked...)
+	h.mu.RUnlock()
 	var errs []error
 	// Step 1: every HookService
-	for _, s := range h.services {
+	for _, s := range services {
 		if err := s.SessionRevoked(ctx, session); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	// Step 2: every registered callback
-	for _, fn := range h.sessionRevoked {
+	for _, fn := range fns {
 		if err := fn(ctx, session); err != nil {
 			errs = append(errs, err)
 		}
@@ -476,14 +500,18 @@ func (h *DefaultHookRegistry) TriggerSessionRevoked(ctx context.Context, session
 }
 
 func (h *DefaultHookRegistry) TriggerActiveOrgChanged(ctx context.Context, userID, newOrgID string) error {
+	// copy the hook lists so the callbacks run without holding the lock: a callback may register hooks
+	// (which needs the write lock) or trigger other hooks
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	for _, s := range h.services {
+	services := append([]HookService(nil), h.services...)
+	fns := append([]func(ctx context.Context, userID, newOrgID string) error(nil), h.activeOrgChanged...)
+	h.mu.RUnlock()
+	for _, s := range services {
 		if err := s.ActiveOrgChanged(ctx, userID, newOrgID); err != nil {
 			return err
 		}
 	}
-	for _, fn := range h.activeOrgChanged {
+	for _, fn := range fns {
 		if err := fn(ctx, userID, newOrgID); err != nil {
 			return err
 		}

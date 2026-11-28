@@ -75,7 +75,10 @@ func (s *Service) dispatchVerificationEmail(ctx context.Context, user *models.Us
 	// Step 1: Delegate to plugin override sender if global verification override is active
 	if s.Hooks != nil && s.Hooks.IsEmailVerificationOverridden() {
 		if sender := s.Hooks.VerificationEmailSender(); sender != nil {
-			return sender(ctx, user, callbackURL)
+			u := *user
+			return s.deliver(ctx, "verification-email", func(ctx context.Context, _ *http.Request) error {
+				return sender(ctx, &u, callbackURL)
+			})
 		}
 		return nil
 	}
@@ -84,7 +87,11 @@ func (s *Service) dispatchVerificationEmail(ctx context.Context, user *models.Us
 	if send == nil {
 		return nil
 	}
-	return send(config.EmailVerificationData{User: *user, URL: s.verifyURL(tok, callbackURL), Token: tok}, request(ctx))
+	data := config.EmailVerificationData{User: *user, URL: s.verifyURL(tok, callbackURL), Token: tok}
+	// Step 3: send inline or in the background (GoAuth.SendEmailAsync)
+	return s.deliver(ctx, "verification-email", func(_ context.Context, req *http.Request) error {
+		return send(data, req)
+	})
 }
 
 // sendVerificationEmail is better-auth's sendVerificationEmailFn: build a token + link (unless overridden) and pass them
@@ -376,9 +383,12 @@ func (s *Service) ChangeEmail(ctx context.Context, current *dtos.SessionWithUser
 			return nil, err
 		}
 		// config: User.ChangeEmail.SendChangeEmailConfirmation sends it
-		return nil, ce.SendChangeEmailConfirmation(config.ChangeEmailConfirmationData{
+		data := config.ChangeEmailConfirmationData{
 			User: *user, NewEmail: newEmail, URL: s.verifyURL(tok, callbackURL), Token: tok,
-		}, request(ctx))
+		}
+		return nil, s.deliver(ctx, "change-email-confirmation", func(_ context.Context, req *http.Request) error {
+			return ce.SendChangeEmailConfirmation(data, req)
+		})
 	}
 	// flow 3: verification link to the new address; the email changes when it is clicked
 	tok, err := s.emailVerificationToken(user.Email, newEmail, changeEmailVerification)

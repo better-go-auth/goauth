@@ -69,6 +69,7 @@ func TestEmailOTPPlugin_LifecycleAndEndpoints(t *testing.T) {
 
 	ctx := context.Background()
 	authCfg := config.AuthConfig{
+		GoAuth:  config.GoAuthConfig{SendEmailAsync: config.SyncEmail()}, // tests read the captured OTP right after the response
 		Secret:  "test-secret-at-least-32-chars-long!",
 		AppName: "Test App",
 		Session: config.Session{ExpiresIn: 24 * time.Hour},
@@ -196,6 +197,7 @@ func TestEmailOTP_OverrideDefaultEmailVerification_SuppressesNormalEmail(t *test
 
 	var defaultVerificationEmailSent bool
 	authCfg := config.AuthConfig{
+		GoAuth:  config.GoAuthConfig{SendEmailAsync: config.SyncEmail()}, // tests read the captured OTP right after the response
 		Secret:  "test-secret-at-least-32-chars-long!",
 		AppName: "Test App",
 		Session: config.Session{ExpiresIn: 24 * time.Hour},
@@ -297,6 +299,7 @@ func TestEmailOTP_ChangeEmail(t *testing.T) {
 	})
 
 	authCfg := config.AuthConfig{
+		GoAuth:  config.GoAuthConfig{SendEmailAsync: config.SyncEmail()}, // tests read the captured OTP right after the response
 		AppName: "Change Email Test",
 		Secret:  "test-secret-at-least-32-characters-long!",
 	}

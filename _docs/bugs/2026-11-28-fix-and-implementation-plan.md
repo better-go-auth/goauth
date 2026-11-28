@@ -119,20 +119,20 @@ All of these are "a revoked session keeps working" bugs, so fix them together an
 - [x] **5.7** (N11) jwt plugin: give the `Resolver` the `ISessionManager` interface, or fail `Init` without a concrete manager.
 
 ## Phase 6: Hardening and lower-severity items (ongoing)
-- [ ] **6.1** (C7, N18) Timing: send verification, reset and OTP emails through a background sender, with a configurable `SendAsync` that defaults to true. Run the dummy hash on every early-reject sign-in branch (phone, username).
-- [ ] **6.2** (A HIGH-09) Passkey:
+- [x] **6.1** (C7, N18) Timing: send verification, reset and OTP emails through a background sender, with a configurable `GoAuth.SendEmailAsync` that defaults to true. Run the dummy hash on every early-reject sign-in branch (phone, username).
+- [x] **6.2** (A HIGH-09) Passkey:
   - Tag the ceremony type in `challengeData`.
   - Add a unique index on `credential_id` and a pre-check before `Create`.
   - Honour the configured `UserVerification`.
-- [ ] **6.3** (A HIGH-11.1) Username: validate a username derived from `displayUsername` in `OnUserInput`.
-- [ ] **6.4** Config (A §3.8a):
+- [x] **6.3** (A HIGH-11.1) Username: validate a username derived from `displayUsername` in `OnUserInput`.
+- [x] **6.4** Config (A §3.8a):
   - Fill `RefreshCache.UpdateAge` only when it is enabled.
   - Reset cached secure and domain values in `SetDefaults`.
   - Make `Validate` reject `MinPasswordLength > MaxPasswordLength` and non-http(s) `BaseURL`.
-- [ ] **6.5** Repos (A §3.7):
+- [x] **6.5** Repos (A §3.7):
   - In the gorm user and account updates, add the `deleted_at` filter and a `RowsAffected` check, and return `NotFoundErr`.
   - Add the email-uniqueness check to the memory repo's `UpdateUser`.
-- [ ] **6.6** Remaining Low items:
+- [x] **6.6** Remaining Low items:
   - Implement `SingleSession` or remove it.
   - Remove the dead `finalizeHeaders` in bearer (N16).
   - Make the anonymous email use `idgen.RandomID()` (N19).
@@ -140,6 +140,7 @@ All of these are "a revoked session keeps working" bugs, so fix them together an
   - Snapshot the hook slices before running callbacks.
   - Run the multi-session sign-out hook only on status < 400.
   - Magic-link: don't set `EmailVerified` locally when the DB update failed (C11d).
+- [x] **6.7** (found in Phase 3) Reject/cancel invitation require `pending` (reject also checks email and expiry in the service); legacy `isOrgAdmin` no longer lets an admin pass `organization:delete`; set-active-organization clears `ActiveTeamID` when the organization changes.
 
 ---
 

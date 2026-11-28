@@ -39,9 +39,9 @@ type registrationResult struct {
 }
 
 // verifyRegistration mirrors @simplewebauthn/server's verifyRegistrationResponse with
-// requireUserVerification=false: client data type/challenge/origin, RP ID hash, user presence, key algorithm
-// and the attestation statement.
-func verifyRegistration(raw []byte, expectedChallenge string, expectedOrigins []string, rpID string) (*registrationResult, error) {
+// requireUserVerification=requireUV: client data type/challenge/origin, RP ID hash, user presence (and the
+// user-verified flag when requireUV), key algorithm and the attestation statement.
+func verifyRegistration(raw []byte, expectedChallenge string, expectedOrigins []string, rpID string, requireUV bool) (*registrationResult, error) {
 	// Step 1: parse the RegistrationResponseJSON (id/rawId/type checks, CBOR attestation object)
 	pcc, err := protocol.ParseCredentialCreationResponseBytes(raw)
 	if err != nil {
@@ -69,7 +69,7 @@ func verifyRegistration(raw []byte, expectedChallenge string, expectedOrigins []
 	for _, alg := range supportedAlgorithms {
 		params = append(params, protocol.CredentialParameter{Type: protocol.PublicKeyCredentialType, Algorithm: webauthncose.COSEAlgorithmIdentifier(alg)})
 	}
-	if _, err := pcc.Verify(expectedChallenge, rpID, []string{cd.Origin}, []string{cd.Origin}, nil, protocol.TopOriginImplicitVerificationMode, true, false, true, nil, params, protocol.AttestationPolicy{}, protocol.SignaturePolicy{}); err != nil {
+	if _, err := pcc.Verify(expectedChallenge, rpID, []string{cd.Origin}, []string{cd.Origin}, nil, protocol.TopOriginImplicitVerificationMode, true, requireUV, true, nil, params, protocol.AttestationPolicy{}, protocol.SignaturePolicy{}); err != nil {
 		if isAttestationStatementError(err) {
 			return nil, errors.Join(errAttestationStatement, err)
 		}
@@ -99,8 +99,8 @@ type authenticationResult struct {
 }
 
 // verifyAuthentication mirrors @simplewebauthn/server's verifyAuthenticationResponse with
-// requireUserVerification=false, including its signature counter rule.
-func verifyAuthentication(raw []byte, expectedChallenge string, expectedOrigins []string, rpID string, publicKey []byte, storedCounter uint32) (*authenticationResult, error) {
+// requireUserVerification=requireUV, including its signature counter rule.
+func verifyAuthentication(raw []byte, expectedChallenge string, expectedOrigins []string, rpID string, publicKey []byte, storedCounter uint32, requireUV bool) (*authenticationResult, error) {
 	// Step 1: parse the AuthenticationResponseJSON
 	par, err := protocol.ParseCredentialRequestResponseBytes(raw)
 	if err != nil {
@@ -118,7 +118,7 @@ func verifyAuthentication(raw []byte, expectedChallenge string, expectedOrigins 
 
 	// Step 3: RP ID hash and user presence
 	authData := par.Response.AuthenticatorData
-	if err := authData.Verify(sha256Sum(rpID), nil, false, true); err != nil {
+	if err := authData.Verify(sha256Sum(rpID), nil, requireUV, true); err != nil {
 		return nil, err
 	}
 
@@ -134,7 +134,7 @@ func verifyAuthentication(raw []byte, expectedChallenge string, expectedOrigins 
 	}
 
 	// Step 6: the signature over authData || sha256(clientDataJSON) must verify with the stored key
-	if err := par.Verify(expectedChallenge, rpID, "", []string{cd.Origin}, []string{cd.Origin}, nil, protocol.TopOriginImplicitVerificationMode, true, false, true, publicKey, protocol.SignaturePolicy{}); err != nil {
+	if err := par.Verify(expectedChallenge, rpID, "", []string{cd.Origin}, []string{cd.Origin}, nil, protocol.TopOriginImplicitVerificationMode, true, requireUV, true, publicKey, protocol.SignaturePolicy{}); err != nil {
 		var perr *protocol.Error
 		if errors.As(err, &perr) && perr.Type == protocol.ErrAssertionSignature.Type {
 			return nil, errors.Join(errSignature, err)

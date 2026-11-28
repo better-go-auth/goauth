@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -69,7 +70,12 @@ func (s *Service) RequestPasswordReset(ctx context.Context, in dtos.RequestPassw
 	}
 	// GET /reset-password/<token> (ValidateResetToken) redirects to callbackURL with ?token= or ?error=
 	link := s.baseURL() + "/reset-password/" + tok + "?callbackURL=" + url.QueryEscape(in.RedirectTo)
-	return send(config.ResetPasswordData{User: *user, URL: link, Token: tok}, request(ctx))
+	// send inline or in the background (GoAuth.SendEmailAsync); in background mode the work done for a known
+	// and an unknown address no longer differs by the mail server's latency
+	data := config.ResetPasswordData{User: *user, URL: link, Token: tok}
+	return s.deliver(ctx, "reset-password-email", func(_ context.Context, req *http.Request) error {
+		return send(data, req)
+	})
 }
 
 // findResetToken returns the live reset verification for token.

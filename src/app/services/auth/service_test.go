@@ -41,6 +41,8 @@ func newEnv(t *testing.T, mutate func(*config.AuthConfig), store sec_storage.Sec
 		Secret:  secret,
 		BaseURL: "http://localhost:3000",
 	}
+	// the mailers below append to slices the tests read right after the call, so send inline
+	cfg.GoAuth.SendEmailAsync = config.SyncEmail()
 	cfg.EmailVerification.SendVerificationEmail = func(d config.EmailVerificationData, _ *httpRequest) error {
 		e.mails = append(e.mails, d)
 		return nil

@@ -47,7 +47,18 @@ type challengeData struct {
 	ExpectedChallenge string        `json:"expectedChallenge"`
 	UserData          challengeUser `json:"userData"`
 	Context           *string       `json:"context,omitempty"`
+	// Ceremony says which ceremony the challenge was issued for (ceremonyRegistration or
+	// ceremonyAuthentication), so a challenge from one flow cannot be redeemed in the other. goauth-only:
+	// better-auth ignores the extra key, and a challenge without it (issued by an older version or a TS
+	// server) is still accepted by consumeChallenge.
+	Ceremony string `json:"ceremony,omitempty"`
 }
+
+// Ceremony tags stored in challengeData.Ceremony.
+const (
+	ceremonyRegistration   = "registration"
+	ceremonyAuthentication = "authentication"
+)
 
 type challengeUser struct {
 	ID          string `json:"id"`
@@ -143,6 +154,7 @@ func (s *PasskeyService) RegistrationOptions(ctx context.Context, q RegisterOpti
 		ExpectedChallenge: challenge,
 		UserData:          challengeUser{ID: user.ID, Name: user.Name, DisplayName: user.DisplayName},
 		Context:           q.Context,
+		Ceremony:          ceremonyRegistration,
 	})
 	if err != nil {
 		return nil, nil, err
@@ -182,12 +194,12 @@ func (s *PasskeyService) AuthenticationOptions(ctx context.Context) (*dtos.Authe
 		Challenge:        challenge,
 		AllowCredentials: allow,
 		Timeout:          challengeTimeout,
-		UserVerification: "preferred",
+		UserVerification: s.userVerification(),
 		Extensions:       ext,
 	}
 
-	// Step 3: store the challenge and hand out the signed cookie
-	cookie, err := s.storeChallenge(ctx, challengeData{ExpectedChallenge: challenge, UserData: challengeUser{ID: userID}})
+	// Step 3: store the challenge (tagged as an authentication challenge) and hand out the signed cookie
+	cookie, err := s.storeChallenge(ctx, challengeData{ExpectedChallenge: challenge, UserData: challengeUser{ID: userID}, Ceremony: ceremonyAuthentication})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -205,10 +217,15 @@ func (s *PasskeyService) VerifyRegistration(ctx context.Context, body dtos.Verif
 		return nil, ErrRegistrationRejected
 	}
 
-	// Step 2: consume the challenge referenced by the signed cookie
-	data, err := s.consumeChallenge(ctx)
+	// Step 2: consume the challenge referenced by the signed cookie; it must be a registration challenge
+	data, err := s.consumeChallenge(ctx, ceremonyRegistration)
 	if err != nil {
 		return nil, err
+	}
+	// a registration challenge always names the user it was issued for; an empty one would store an
+	// orphan passkey that no resolveUser / session check vouched for
+	if data.UserData.ID == "" {
+		return nil, ErrChallengeNotFound
 	}
 
 	// Step 3: a signed-in user may only finish a registration started for themselves
@@ -223,7 +240,7 @@ func (s *PasskeyService) VerifyRegistration(ctx context.Context, body dtos.Verif
 	if err != nil || respMap == nil {
 		return nil, ErrRegistrationFailed
 	}
-	res, err := verifyRegistration(raw, data.ExpectedChallenge, origins, s.rpID())
+	res, err := verifyRegistration(raw, data.ExpectedChallenge, origins, s.rpID(), s.userVerification() == "required")
 	if err != nil {
 		slog.Error("passkey: failed to verify registration", "error", err)
 		if isErr(err, errAttestationStatement) {
@@ -266,7 +283,16 @@ func (s *PasskeyService) VerifyRegistration(ctx context.Context, body dtos.Verif
 		}
 	}
 
-	// Step 6: store the passkey in better-auth's format
+	// Step 6: a credential ID is registered once (WebAuthn 7.1 step 22): a second registration of the same
+	// credential would otherwise let one authenticator shadow another user's passkey
+	if dup, err := s.repo.FindByCredentialID(ctx, res.CredentialID); err != nil {
+		slog.Error("passkey: failed to look up credential", "error", err)
+		return nil, ErrRegistrationFailed
+	} else if dup != nil {
+		return nil, ErrPreviouslyRegistered
+	}
+
+	// Step 7: store the passkey in better-auth's format
 	transports := joinTransports(respMap)
 	now := time.Now().UTC()
 	pk := &pkmodels.Passkey{
@@ -283,6 +309,10 @@ func (s *PasskeyService) VerifyRegistration(ctx context.Context, body dtos.Verif
 		AAGUID:       &res.AAGUID,
 	}
 	if err := s.repo.Create(ctx, pk); err != nil {
+		// a concurrent registration of the same credential loses on the unique index
+		if dup, _ := s.repo.FindByCredentialID(ctx, res.CredentialID); dup != nil {
+			return nil, ErrPreviouslyRegistered
+		}
 		slog.Error("passkey: failed to store passkey", "error", err)
 		return nil, ErrRegistrationFailed
 	}
@@ -298,8 +328,8 @@ func (s *PasskeyService) VerifyAuthentication(ctx context.Context, body dtos.Ver
 		return nil, nil, ErrOriginMissing
 	}
 
-	// Step 2: consume the challenge referenced by the signed cookie
-	data, err := s.consumeChallenge(ctx)
+	// Step 2: consume the challenge referenced by the signed cookie; it must be an authentication challenge
+	data, err := s.consumeChallenge(ctx, ceremonyAuthentication)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -323,7 +353,7 @@ func (s *PasskeyService) VerifyAuthentication(ctx context.Context, body dtos.Ver
 	if err != nil {
 		return nil, nil, ErrAuthenticationFailed
 	}
-	res, err := verifyAuthentication(raw, data.ExpectedChallenge, origins, s.rpID(), publicKey, uint32(max(pk.Counter, 0)))
+	res, err := verifyAuthentication(raw, data.ExpectedChallenge, origins, s.rpID(), publicKey, uint32(max(pk.Counter, 0)), s.userVerification() == "required")
 	if err != nil {
 		slog.Error("passkey: failed to verify authentication", "error", err)
 		if isErr(err, errSignature) {
@@ -464,8 +494,9 @@ func (s *PasskeyService) storeChallenge(ctx context.Context, data challengeData)
 	return s.kit.Cookies.SignedCookie(s.cfg.ChallengeCookie(), token, pkconfig.DefaultChallengeMaxAgeSeconds), nil
 }
 
-// consumeChallenge reads the challenge cookie and consumes the stored challenge (single use).
-func (s *PasskeyService) consumeChallenge(ctx context.Context) (*challengeData, error) {
+// consumeChallenge reads the challenge cookie and consumes the stored challenge (single use). The
+// challenge must have been issued for ceremony; a challenge without a tag is accepted (see challengeData).
+func (s *PasskeyService) consumeChallenge(ctx context.Context, ceremony string) (*challengeData, error) {
 	// Step 1: the signed cookie carries the verification identifier
 	token, ok := s.kit.ReadSignedCookie(ctx, s.cfg.ChallengeCookie())
 	if !ok || token == "" {
@@ -479,6 +510,10 @@ func (s *PasskeyService) consumeChallenge(ctx context.Context) (*challengeData, 
 	// Step 3: decode the stored data
 	var data challengeData
 	if err := json.Unmarshal([]byte(v.Value), &data); err != nil {
+		return nil, ErrChallengeNotFound
+	}
+	// Step 4: refuse a challenge issued for the other ceremony
+	if data.Ceremony != "" && data.Ceremony != ceremony {
 		return nil, ErrChallengeNotFound
 	}
 	return &data, nil
@@ -508,6 +543,15 @@ func (s *PasskeyService) rpID() string {
 		}
 	}
 	return "localhost"
+}
+
+// userVerification is the configured AuthenticatorSelection.UserVerification ("preferred" by default), used
+// for both ceremonies. With "required" the authenticator must report the UV flag, or verification fails.
+func (s *PasskeyService) userVerification() string {
+	if a := s.cfg.AuthenticatorSelection; a != nil && a.UserVerification != "" {
+		return a.UserVerification
+	}
+	return "preferred"
 }
 
 // rpName is the option or the app name.

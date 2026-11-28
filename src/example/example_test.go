@@ -77,6 +77,8 @@ func TestExample_LegacyAuthEndpoint(t *testing.T) {
 		AuthConfig: loc_conf.AuthConfig{
 			BaseURL: "http://localhost:8080",
 			Secret:  "test-secret-must-be-32-chars-long!",
+			// the flow below reads the captured OTP right after registering, so send inline
+			GoAuth: loc_conf.GoAuthConfig{SendEmailAsync: loc_conf.SyncEmail()},
 			EmailVerification: loc_conf.EmailVerification{
 				GoAuth: loc_conf.EmailVerificationGoAuth{
 					CodeExpiresIn: 15 * time.Minute,

@@ -135,20 +135,8 @@ func (s *Service) OnUserInput(ctx context.Context, ev *plugins.UserInputEvent) e
 
 	// Step 2: validate the username (length, format) and its availability
 	if usernameIsString {
-		value := username
-		if s.cfg.ValidationOrder.Username == usernameconfig.PostNormalization {
-			value = s.cfg.Normalize(username)
-		}
-		if err := s.checkUsername(value, http.StatusBadRequest); err != nil {
+		if err := s.checkNewUsername(ctx, username, ev); err != nil {
 			return err
-		}
-		existing, err := s.FindByUsername(ctx, s.cfg.Normalize(username))
-		if err != nil {
-			return err
-		}
-		// sign-up: any owner is a conflict; update-user: only another user's
-		if existing != nil && (ev.Path == plugins.UserInputSignUpEmail || existing.ID != ev.UserID) {
-			return ErrUsernameTaken
 		}
 	}
 	// Step 3: validate the display username
@@ -169,6 +157,12 @@ func (s *Service) OnUserInput(ctx context.Context, ev *plugins.UserInputEvent) e
 		}
 		if display != "" && username == "" {
 			username = display
+			// the username was not sent, it comes from displayUsername: it must pass the same length, format
+			// and availability rules as a sent one (otherwise displayUsername bypasses them and a taken
+			// value hits the unique index as a 500)
+			if err := s.checkNewUsername(ctx, username, ev); err != nil {
+				return err
+			}
 		}
 		if username != "" {
 			ev.User.Username = ptr(s.cfg.Normalize(username))
@@ -200,6 +194,29 @@ func (s *Service) OnUserInput(ctx context.Context, ev *plugins.UserInputEvent) e
 		default:
 			ev.Update[FieldDisplayUsername] = ptr(s.cfg.NormalizeDisplay(s.cfg.NormalizeDisplay(display)))
 		}
+	}
+	return nil
+}
+
+// checkNewUsername validates a username taken from the request: length and format (on the raw or the
+// normalized value, per ValidationOrder) and availability. Sign-up: any owner is a conflict; update-user:
+// only another user's name is.
+func (s *Service) checkNewUsername(ctx context.Context, username string, ev *plugins.UserInputEvent) error {
+	// Step 1: length and format
+	value := username
+	if s.cfg.ValidationOrder.Username == usernameconfig.PostNormalization {
+		value = s.cfg.Normalize(username)
+	}
+	if err := s.checkUsername(value, http.StatusBadRequest); err != nil {
+		return err
+	}
+	// Step 2: availability
+	existing, err := s.FindByUsername(ctx, s.cfg.Normalize(username))
+	if err != nil {
+		return err
+	}
+	if existing != nil && (ev.Path == plugins.UserInputSignUpEmail || existing.ID != ev.UserID) {
+		return ErrUsernameTaken
 	}
 	return nil
 }
@@ -296,6 +313,8 @@ func (s *Service) SignIn(ctx context.Context, in SignInInput) (*SignInResult, er
 		return nil, err
 	}
 	if acc == nil || acc.Password == nil || *acc.Password == "" {
+		// no password to check: still spend the hashing time so this branch isn't faster than a wrong password (N18)
+		_, _ = s.kit.Passwords.Hash(in.Password)
 		return nil, ErrInvalidUsernameOrPassword
 	}
 	if ok, _, err := s.kit.Passwords.Verify(*acc.Password, in.Password); err != nil || !ok {

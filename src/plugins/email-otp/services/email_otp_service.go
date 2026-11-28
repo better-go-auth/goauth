@@ -28,6 +28,7 @@ import (
 	"github.com/better-go-auth/goauth/src/plugins"
 	emailotpconfig "github.com/better-go-auth/goauth/src/plugins/email-otp/config"
 	"github.com/better-go-auth/goauth/src/providers/authcrypto"
+	"github.com/better-go-auth/goauth/src/providers/bgtask"
 	"github.com/better-go-auth/goauth/src/providers/idgen"
 	"github.com/better-go-auth/goauth/src/providers/ratelimit"
 	sec_storage "github.com/better-go-auth/goauth/src/providers/sec-storage"
@@ -65,6 +66,8 @@ type EmailOTPService struct {
 	// limiter is the shared fixed-window limiter (per-key / atomic, pruned, fail-closed by default); it is
 	// rebuilt when secondary storage is configured
 	limiter *ratelimit.Limiter
+	// mail runs OTP email sends in the background (GoAuth.SendEmailAsync, default on)
+	mail *bgtask.Runner
 }
 
 func NewEmailOTPService(
@@ -102,8 +105,32 @@ func NewEmailOTPService(
 		passwords:  passwords,
 		txMgr:      txMgr,
 		limiter:    ratelimit.New(nil).WithFailOpen(rootCfg.RateLimit.FailOpen),
+		mail:       bgtask.New(0, rootCfg.GoAuth.SendEmailTimeout),
 	}
 }
+
+// dispatchOTP hands the code to the app's SendVerificationOTP callback: inline (the sender's error is
+// returned) or, with GoAuth.SendEmailAsync (the default), from a bounded background worker so the response
+// time does not depend on the mail server or on whether the address has an account.
+func (s *EmailOTPService) dispatchOTP(ctx context.Context, data emailotpconfig.SendVerificationOTPData, req *http.Request) error {
+	// Step 1: synchronous mode
+	if !s.rootConfig.GoAuth.EmailSendAsync() {
+		return s.config.SendVerificationOTP(data, req)
+	}
+	// Step 2: background mode; the request is copied so the sender never reads a finished one
+	send := s.config.SendVerificationOTP
+	s.mail.Go(ctx, "email-otp", func(bg context.Context) error {
+		var r *http.Request
+		if req != nil {
+			r = req.Clone(bg)
+		}
+		return send(data, r)
+	})
+	return nil
+}
+
+// WaitForEmails blocks until every background OTP send started so far has finished (tests, shutdown).
+func (s *EmailOTPService) WaitForEmails() { s.mail.Wait() }
 
 // SetSecondaryStorage configures secondary storage used for distributed rate limiting.
 func (s *EmailOTPService) SetSecondaryStorage(storage sec_storage.SecondaryStorage) {
@@ -536,7 +563,7 @@ func (s *EmailOTPService) issueOTP(ctx context.Context, identifier, email string
 	// Step 3: Check reuse strategy before generating a fresh OTP
 	if s.config.ResendStrategy == emailotpconfig.ResendStrategyReuse {
 		if reusedCode, ok := s.tryReuseOTP(ctx, identifier); ok {
-			return s.config.SendVerificationOTP(emailotpconfig.SendVerificationOTPData{
+			return s.dispatchOTP(ctx, emailotpconfig.SendVerificationOTPData{
 				Email: email,
 				OTP:   reusedCode,
 				Type:  otpType,
@@ -568,7 +595,7 @@ func (s *EmailOTPService) issueOTP(ctx context.Context, identifier, email string
 	}
 
 	// Step 6: Dispatch plaintext OTP via caller's email sender callback
-	return s.config.SendVerificationOTP(emailotpconfig.SendVerificationOTPData{
+	return s.dispatchOTP(ctx, emailotpconfig.SendVerificationOTPData{
 		Email: email,
 		OTP:   code,
 		Type:  otpType,

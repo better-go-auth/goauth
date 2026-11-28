@@ -166,10 +166,9 @@ func (p *Plugin) Middleware(authCfg config.AuthConfig) func(ctx huma.Context, ne
 			}
 		}
 
+		// ─── AFTER HOOK: Set-Cookie headers are inspected as the handler writes them (SetHeader/AppendHeader
+		// on the wrapper), because the response is already sent once next returns ───
 		next(wrapped)
-
-		// ─── AFTER HOOK: Intercept Set-Cookie and set set-auth-token ───
-		wrapped.finalizeHeaders()
 	}
 }
 
@@ -358,25 +357,4 @@ func (w *bearerContextWrapper) inspectSetCookie(cookieStr string) {
 
 func (w *bearerContextWrapper) addExposedHeader(hdr string) {
 	humaadapter.ExposeResponseHeader(w.inner, hdr)
-}
-
-func (w *bearerContextWrapper) finalizeHeaders() {
-	if _, hw := safeHumagoUnwrap(w.inner); hw != nil {
-		for _, sc := range hw.Header()["Set-Cookie"] {
-			w.inspectSetCookie(sc)
-		}
-	}
-}
-
-func appendExposed(current, toAdd string) string {
-	if current == "" {
-		return toAdd
-	}
-	parts := strings.Split(current, ",")
-	for _, p := range parts {
-		if strings.EqualFold(strings.TrimSpace(p), toAdd) {
-			return current
-		}
-	}
-	return current + ", " + toAdd
 }

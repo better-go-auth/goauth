@@ -60,8 +60,9 @@ func (s *Service) email(ctx context.Context) (string, error) {
 			return custom, nil
 		}
 	}
-	// Step 2: "temp-<id>@<domain>" or "temp@<id>.com"
-	id := idgen.GenerateID()
+	// Step 2: "temp-<id>@<domain>" or "temp@<id>.com". The id is always random: GenerateID follows the
+	// configured IDFormat (serial / ulid are guessable and would make anonymous addresses enumerable)
+	id := idgen.RandomID()
 	if s.cfg.EmailDomainName != "" {
 		return "temp-" + id + "@" + s.cfg.EmailDomainName, nil
 	}

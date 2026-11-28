@@ -76,17 +76,26 @@ func (r *AccountRepo) FindAccountByUserAndProvider(ctx context.Context, userID s
 	return &account, nil
 }
 
+// UpdateAccount applies data to account id and returns the stored row; an unknown id is a NotFoundErr.
 func (r *AccountRepo) UpdateAccount(ctx context.Context, id string, data map[string]interface{}) (*models.Account, error) {
-	result := gormutil.GetDB(ctx, r.db).
-		Model(&models.Account{}).
-		Where(accountByID(id), "ID").
-		Updates(data)
-	if result.Error != nil {
-		return nil, fmt.Errorf("gorm/account: update: %w", result.Error)
+	conn := gormutil.GetDB(ctx, r.db)
+	// Step 1: update the row (an empty update map is just a lookup)
+	if len(data) > 0 {
+		result := conn.Model(&models.Account{}).
+			Where(accountByID(id), "ID").
+			Updates(data)
+		if result.Error != nil {
+			return nil, fmt.Errorf("gorm/account: update: %w", result.Error)
+		}
 	}
+	// Step 2: reload the row; a missing one means the update matched nothing (this also covers MySQL
+	// reporting 0 rows affected for a no-op update)
 	var account models.Account
-	if err := gormutil.GetDB(ctx, r.db).Where(accountByID(id), "ID").Take(&account).Error; err != nil {
-		return nil, err
+	if err := conn.Where(accountByID(id), "ID").Take(&account).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, loc_errors.NotFoundErr("gorm/account: not found")
+		}
+		return nil, fmt.Errorf("gorm/account: reload after update: %w", err)
 	}
 	return &account, nil
 }

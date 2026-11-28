@@ -151,11 +151,35 @@ func (mgr *Manager) Create(ctx context.Context, user *models.User, meta Meta, op
 		mgr.trackActive(ctx, user.ID, tok, s.ExpiresAt)
 	}
 
-	// 9. remember the session on the request (after-request hooks such as anonymous account linking)
+	// 9. Session.GoAuth.SingleSession: the new session replaces every other session of the user
+	if mgr.conf.GoAuth.SingleSession && opt.ImpersonatedBy == nil {
+		if err := mgr.revokeOthers(ctx, user.ID, tok); err != nil {
+			// the policy could not be applied: do not leave two live sessions behind
+			_ = mgr.Delete(ctx, tok)
+			return nil, err
+		}
+	}
+
+	// 10. remember the session on the request (after-request hooks such as anonymous account linking)
 	recordNewSession(ctx, swu)
 
-	// 10. return the created session
+	// 11. return the created session
 	return swu, nil
+}
+
+// revokeOthers revokes every session of userID except keepToken (SingleSession). Each revoked session goes
+// through Delete, so the secondary-storage entry, the DB row, the active-sessions index and the
+// SessionRevoked hooks are all handled like an ordinary sign-out.
+func (mgr *Manager) revokeOthers(ctx context.Context, userID, keepToken string) error {
+	for _, other := range mgr.userSessionsToRevoke(ctx, userID) {
+		if other.Token == keepToken {
+			continue
+		}
+		if err := mgr.Delete(ctx, other.Token); err != nil {
+			return fmt.Errorf("sessions: single session: revoke other session: %w", err)
+		}
+	}
+	return nil
 }
 
 // Get returns the live session for tok, or nil when it does not exist or has expired.

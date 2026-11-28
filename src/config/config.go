@@ -102,7 +102,22 @@ type GoAuthConfig struct {
 	TablePrefix string
 	// TableNames overrides tables per better-auth model name, like better-auth's modelName (e.g. {"user": "users"}).
 	TableNames map[string]string
+	// SendEmailAsync sends verification, password-reset and email-OTP emails from a bounded background
+	// worker instead of inside the request (nil = true). The request then answers in the same time
+	// whether or not the address has an account, and a slow mail server does not hold requests; the
+	// price is that a failing sender is only logged, not returned to the client. better-auth runs these
+	// sends through runInBackgroundOrAwait. Set it to false to send inline and surface sender errors
+	// (what tests and apps that must report delivery failures want).
+	SendEmailAsync *bool
+	// SendEmailTimeout bounds one background send (default 30s).
+	SendEmailTimeout time.Duration
 }
+
+// SyncEmail returns a GoAuthConfig.SendEmailAsync value that sends emails inline (SendEmailAsync = config.SyncEmail()).
+func SyncEmail() *bool { f := false; return &f }
+
+// EmailSendAsync reports whether emails are sent in the background (the default).
+func (g GoAuthConfig) EmailSendAsync() bool { return g.SendEmailAsync == nil || *g.SendEmailAsync }
 
 // DeriveKey derives a purpose-specific key from secret (hex HMAC-SHA256), so one secret can feed several signers.
 func DeriveKey(secret, purpose string) string {

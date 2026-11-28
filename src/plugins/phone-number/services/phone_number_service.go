@@ -199,17 +199,22 @@ func (s *PhoneNumberService) SignIn(ctx context.Context, phoneNumber, password s
 		return nil, err
 	}
 	if user == nil {
+		// unknown number: still spend the hashing time so response timing doesn't reveal it (N18)
+		_, _ = s.kit.Passwords.Hash(password)
 		return nil, ErrInvalidPhoneNumberOrPassword
 	}
-	// Step 3: the credential account must exist and hold a password
+	// Step 3: the credential account must exist and hold a password; every early rejection spends the
+	// same hashing time as a wrong password (N18)
 	acc, err := pluginkit.AcceptNotFound(s.kit.Repos.FindAccountByUserAndProvider(ctx, user.ID, models.ProvCredential))
 	if err != nil {
 		return nil, err
 	}
 	if acc == nil {
+		_, _ = s.kit.Passwords.Hash(password)
 		return nil, ErrInvalidPhoneNumberOrPassword
 	}
 	if acc.Password == nil || *acc.Password == "" {
+		_, _ = s.kit.Passwords.Hash(password)
 		return nil, ErrUnexpected
 	}
 	// Step 4: check the password before anything else, so an unverified number gets no code (and no

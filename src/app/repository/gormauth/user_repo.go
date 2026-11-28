@@ -56,7 +56,7 @@ func (r *UserRepo) FindUserByID(ctx context.Context, id string) (*models.User, e
 	// Step 1: Query user by primary key and exclude soft-deleted records
 	err := gormutil.GetDB(ctx, r.db).
 		Where(userByID(id), "ID").
-		Where("deleted_at IS NULL").
+		Where(r.live()).
 		Take(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -72,7 +72,7 @@ func (r *UserRepo) FindUserByEmail(ctx context.Context, email string) (*models.U
 	// Step 1: Query user by case-insensitive email and exclude soft-deleted records
 	err := gormutil.GetDB(ctx, r.db).
 		Where(gormutil.IEq(r.db, &models.User{}, "Email", email)).
-		Where("deleted_at IS NULL").
+		Where(r.live()).
 		Take(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -92,7 +92,7 @@ func (r *UserRepo) FindUserByPhoneNumber(ctx context.Context, phoneNumber string
 	// Step 1: Query by phone number and exclude soft-deleted records
 	err := gormutil.GetDB(ctx, r.db).
 		Where(&models.User{UserDto: models.UserDto{PhoneNumber: &phoneNumber}}, "PhoneNumber").
-		Where("deleted_at IS NULL").
+		Where(r.live()).
 		Take(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -112,7 +112,7 @@ func (r *UserRepo) FindUserByUsername(ctx context.Context, username string) (*mo
 	// Step 1: Query by username and exclude soft-deleted records
 	err := gormutil.GetDB(ctx, r.db).
 		Where(&models.User{UserDto: models.UserDto{Username: &username}}, "Username").
-		Where("deleted_at IS NULL").
+		Where(r.live()).
 		Take(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -123,17 +123,42 @@ func (r *UserRepo) FindUserByUsername(ctx context.Context, username string) (*mo
 	return &user, nil
 }
 
+// live is the "not soft-deleted" condition (deleted_at IS NULL), resolved through the model's column mapping.
+func (r *UserRepo) live() clause.Expression {
+	return clause.Eq{Column: gormutil.Col(r.db, &models.User{}, "DeletedAt"), Value: nil}
+}
+
+// UpdateUser applies data to the live user id and returns the stored row. A missing or soft-deleted user is
+// a NotFoundErr (a tombstone must not be updated back to life).
 func (r *UserRepo) UpdateUser(ctx context.Context, id string, data map[string]interface{}) (*models.User, error) {
-	var user models.User
-	result := gormutil.GetDB(ctx, r.db).
-		Model(&user).
-		Where(userByID(id), "ID").
-		Updates(data)
-	if result.Error != nil {
-		return nil, fmt.Errorf("gorm/user: update: %w", result.Error)
+	conn := gormutil.GetDB(ctx, r.db)
+	// Step 1: update the live row (an empty update map is just a lookup)
+	if len(data) > 0 {
+		result := conn.Model(&models.User{}).
+			Where(userByID(id), "ID").
+			Where(r.live()).
+			Updates(data)
+		if result.Error != nil {
+			return nil, fmt.Errorf("gorm/user: update: %w", result.Error)
+		}
+		// Step 2: nothing matched → not found (MySQL also reports 0 for a no-op update, so the reload below
+		// decides; it only finds live rows)
+		if result.RowsAffected == 0 {
+			var n int64
+			if err := conn.Model(&models.User{}).Where(userByID(id), "ID").Where(r.live()).Count(&n).Error; err != nil {
+				return nil, fmt.Errorf("gorm/user: update: %w", err)
+			}
+			if n == 0 {
+				return nil, loc_errors.NotFoundErr("gorm/user: not found")
+			}
+		}
 	}
-	// Reload updated record
-	if err := gormutil.GetDB(ctx, r.db).Where(userByID(id), "ID").Take(&user).Error; err != nil {
+	// Step 3: reload the updated record
+	var user models.User
+	if err := conn.Where(userByID(id), "ID").Where(r.live()).Take(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, loc_errors.NotFoundErr("gorm/user: not found")
+		}
 		return nil, fmt.Errorf("gorm/user: reload after update: %w", err)
 	}
 	return &user, nil
@@ -173,6 +198,7 @@ func (r *UserRepo) SoftDeleteUser(ctx context.Context, id string) error {
 	result := gormutil.GetDB(ctx, r.db).
 		Model(&models.User{}).
 		Where(userByID(id), "ID").
+		Where(r.live()).
 		Updates(map[string]interface{}{
 			"DeletedAt": now,
 			"Email":     tombstoneEmail,
@@ -184,13 +210,17 @@ func (r *UserRepo) SoftDeleteUser(ctx context.Context, id string) error {
 	if result.Error != nil {
 		return fmt.Errorf("gorm/user: soft delete: %w", result.Error)
 	}
+	// an unknown or already deleted user is not found (the tombstone email must not be overwritten)
+	if result.RowsAffected == 0 {
+		return loc_errors.NotFoundErr("gorm/user: not found")
+	}
 	return nil
 }
 
 func (r *UserRepo) ListUsers(ctx context.Context, filter repo_interfaces.UserFilter, pagi dtos.PaginationInput) ([]models.User, int64, error) {
 	user := &models.User{}
 	// Step 1: Build base query excluding soft-deleted records
-	query := gormutil.GetDB(ctx, r.db).Model(user).Where("deleted_at IS NULL")
+	query := gormutil.GetDB(ctx, r.db).Model(user).Where(r.live())
 
 	if filter.Email != nil {
 		query = query.Where(gormutil.ILike(r.db, user, "Email", "%"+*filter.Email+"%"))

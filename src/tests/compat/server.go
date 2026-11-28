@@ -134,6 +134,8 @@ func NewServer(t testing.TB, opts ...Option) *Server {
 		AuthConfig: config.AuthConfig{
 			BaseURL: "http://127.0.0.1:8080",
 			Secret:  TestSecret,
+			// tests read what the sender captured right after the response, so send inline
+			GoAuth: config.GoAuthConfig{SendEmailAsync: config.SyncEmail()},
 		},
 	}
 	for _, opt := range opts {

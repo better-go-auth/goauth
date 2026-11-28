@@ -191,7 +191,9 @@ func (s *MultiSessionService) Revoke(ctx context.Context, cookieHeader string, c
 // that sets a new session cookie, and revokes every device session on /sign-out.
 func (s *MultiSessionService) AfterHook(hc *pluginkit.AfterHookContext) {
 	s.onNewSession(hc)
-	if hc.Path == "/sign-out" {
+	// only a successful sign-out revokes the device sessions: a /sign-out refused with 4xx (origin / CSRF
+	// check, ...) signed nobody out and must not end the other sessions of the device
+	if hc.Path == "/sign-out" && hc.Status < 400 {
 		s.onSignOut(hc)
 	}
 }

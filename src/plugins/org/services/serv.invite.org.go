@@ -428,7 +428,16 @@ func (s *OrgService) claimInvitation(ctx context.Context, invitationID, userID s
 		"AcceptedByID": userID,
 		"AcceptedAt":   time.Now().UTC(),
 	}
-	// Step 2: conditional update when the repository supports it
+	// Step 2: move it out of pending
+	return s.transitionPending(ctx, invitationID, data)
+}
+
+// transitionPending applies data (a new Status plus its fields) to invitationID only while the invitation is
+// still pending: a conditional UPDATE ... WHERE status = 'pending' when the repository supports it, else a
+// re-read followed by the update. It fails with INVITATION_ALREADY_USED when the invitation was no longer
+// pending, so two concurrent accept / reject / cancel calls cannot both win.
+func (s *OrgService) transitionPending(ctx context.Context, invitationID string, data map[string]interface{}) error {
+	// Step 1: conditional update when the repository supports it
 	if u, ok := s.inviteRepo.(orgrepo.IInvitationStatusUpdater); ok {
 		changed, err := u.UpdateInvitationIfStatus(ctx, invitationID, models.InvitationPending, data)
 		if err != nil {
@@ -439,7 +448,7 @@ func (s *OrgService) claimInvitation(ctx context.Context, invitationID, userID s
 		}
 		return nil
 	}
-	// Step 3: fallback: re-read inside the transaction, then update
+	// Step 2: fallback: re-read inside the transaction, then update
 	current, err := s.inviteRepo.GetInvitationByID(ctx, invitationID)
 	if err != nil || current == nil {
 		return orgerrors.ErrInvitationNotFound
@@ -460,14 +469,30 @@ func (s *OrgService) RejectInvitation(ctx context.Context, invitationID string, 
 		return orgerrors.ErrInvitationNotFound
 	}
 
-	// Step 2: Fetch requesting user if available
+	// Step 1b: only a pending, unexpired invitation can be rejected (an accepted, canceled or already
+	// rejected one must not be rewritten)
+	if inv.Status != models.InvitationPending {
+		return orgerrors.ErrInvitationAlreadyUsed
+	}
+	if time.Now().After(inv.ExpiresAt) {
+		return orgerrors.ErrInvitationExpired
+	}
+
+	// Step 2: Fetch the requesting user: only the invited address may reject (the HTTP handler checks this
+	// too; Go callers of the service get the same rule)
 	var user *coremodels.User
 	if s.userRepo != nil && requestingUserID != "" {
 		user, _ = s.userRepo.FindUserByID(ctx, requestingUserID)
 	}
+	if user == nil {
+		return autherr.ErrUserNotFound
+	}
+	if user.Email == "" || !strings.EqualFold(user.Email, inv.Email) {
+		return autherr.ErrForbidden
+	}
 
 	// Step 3: Require email verification on invitation if enabled in config
-	if s.Config.RequireEmailVerificationOnInvitation && user != nil && !user.EmailVerified {
+	if s.Config.RequireEmailVerificationOnInvitation && !user.EmailVerified {
 		return orgerrors.ErrEmailVerificationRequired
 	}
 
@@ -485,8 +510,8 @@ func (s *OrgService) RejectInvitation(ctx context.Context, invitationID string, 
 		}
 	}
 
-	// Step 6: Update invitation status to rejected
-	if _, err := s.inviteRepo.UpdateInvitation(ctx, invitationID, map[string]interface{}{"Status": string(models.InvitationRejected)}); err != nil {
+	// Step 6: Update invitation status to rejected (atomically: only while it is still pending)
+	if err := s.transitionPending(ctx, invitationID, map[string]interface{}{"Status": string(models.InvitationRejected)}); err != nil {
 		return err
 	}
 
@@ -508,6 +533,10 @@ func (s *OrgService) CancelInvitation(ctx context.Context, invitationID string, 
 	if err != nil || inv == nil {
 		return orgerrors.ErrInvitationNotFound
 	}
+	// Step 1b: only a pending invitation can be canceled (an accepted one must not be rewritten)
+	if inv.Status != models.InvitationPending {
+		return orgerrors.ErrInvitationAlreadyUsed
+	}
 
 	// Step 2: Fetch cancelling user and organization details
 	var user *coremodels.User
@@ -527,8 +556,8 @@ func (s *OrgService) CancelInvitation(ctx context.Context, invitationID string, 
 		}
 	}
 
-	// Step 4: Update invitation status to canceled
-	if _, err := s.inviteRepo.UpdateInvitation(ctx, invitationID, map[string]interface{}{"Status": string(models.InvitationCanceled)}); err != nil {
+	// Step 4: Update invitation status to canceled (atomically: only while it is still pending)
+	if err := s.transitionPending(ctx, invitationID, map[string]interface{}{"Status": string(models.InvitationCanceled)}); err != nil {
 		return err
 	}
 

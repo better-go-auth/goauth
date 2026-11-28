@@ -29,6 +29,7 @@ const (
 	codeAuthenticationFailed        = "AUTHENTICATION_FAILED"
 	codeUnableToCreateSession       = "UNABLE_TO_CREATE_SESSION"
 	codeFailedToUpdatePasskey       = "FAILED_TO_UPDATE_PASSKEY"
+	codePreviouslyRegistered        = "PREVIOUSLY_REGISTERED"
 	codeSessionRequired             = "SESSION_REQUIRED"
 	codeResolveUserRequired         = "RESOLVE_USER_REQUIRED"
 	codeResolvedUserInvalid         = "RESOLVED_USER_INVALID"
@@ -53,9 +54,11 @@ var (
 	ErrAuthenticationFailed  = pluginkit.NewError(http.StatusBadRequest, codeAuthenticationFailed, MsgAuthenticationFailed)
 	ErrUnableToCreateSession = pluginkit.NewError(http.StatusInternalServerError, codeUnableToCreateSession, MsgUnableToCreateSession)
 	ErrFailedToUpdatePasskey = pluginkit.NewError(http.StatusInternalServerError, codeFailedToUpdatePasskey, MsgFailedToUpdatePasskey)
-	ErrSessionRequired       = pluginkit.NewError(http.StatusUnauthorized, codeSessionRequired, MsgSessionRequired)
-	ErrResolveUserRequired   = pluginkit.NewError(http.StatusBadRequest, codeResolveUserRequired, MsgResolveUserRequired)
-	ErrResolvedUserInvalid   = pluginkit.NewError(http.StatusBadRequest, codeResolvedUserInvalid, MsgResolvedUserInvalid)
+	// ErrPreviouslyRegistered is the 400 for a credential ID that is already stored (better-auth's PREVIOUSLY_REGISTERED).
+	ErrPreviouslyRegistered = pluginkit.NewError(http.StatusBadRequest, codePreviouslyRegistered, MsgPreviouslyRegistered)
+	ErrSessionRequired      = pluginkit.NewError(http.StatusUnauthorized, codeSessionRequired, MsgSessionRequired)
+	ErrResolveUserRequired  = pluginkit.NewError(http.StatusBadRequest, codeResolveUserRequired, MsgResolveUserRequired)
+	ErrResolvedUserInvalid  = pluginkit.NewError(http.StatusBadRequest, codeResolvedUserInvalid, MsgResolvedUserInvalid)
 	// ErrOriginMissing is better-auth's `new APIError("BAD_REQUEST", { message: "origin missing" })`.
 	ErrOriginMissing = pluginkit.NewError(http.StatusBadRequest, "BAD_REQUEST", "origin missing")
 	// ErrUserNotFound is verify-authentication's answer when the passkey's user no longer exists.

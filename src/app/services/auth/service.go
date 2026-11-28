@@ -18,6 +18,7 @@ import (
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/plugins"
 	"github.com/better-go-auth/goauth/src/providers/authcrypto"
+	"github.com/better-go-auth/goauth/src/providers/bgtask"
 )
 
 // Errors better-auth throws inline (not part of BASE_ERROR_CODES).
@@ -50,6 +51,8 @@ type Service struct {
 	// sessionFields maps client-writable session JSON names to Go field names (Session.GoAuth.UpdatableFields)
 	sessionFields map[string]string
 	Hooks         plugins.HookRegistry
+	// mail runs email sends in the background (GoAuth.SendEmailAsync, default on)
+	mail *bgtask.Runner
 }
 
 var (
@@ -68,7 +71,8 @@ func New(d Deps) *Service {
 	}
 	// invalid names are reported by ValidateConfig at setup; here they just disable update-session
 	fields, _ := updatableSessionFields(d.Config)
-	return &Service{cfg: d.Config, repos: d.Repos, sessionMgr: d.Sessions, passwords: d.Passwords, tx: d.Tx, sessionFields: fields, Hooks: d.Hooks}
+	return &Service{cfg: d.Config, repos: d.Repos, sessionMgr: d.Sessions, passwords: d.Passwords, tx: d.Tx, sessionFields: fields, Hooks: d.Hooks,
+		mail: bgtask.New(0, d.Config.GoAuth.SendEmailTimeout)}
 }
 
 // inTx runs fn inside a database transaction when a transaction manager was injected.
@@ -105,6 +109,31 @@ func (s *Service) checkPasswordLength(pw string) error {
 func request(ctx context.Context) *http.Request {
 	return config.GetHTTPRequest(ctx)
 }
+
+// deliver runs an email send. With GoAuth.SendEmailAsync (the default) the send happens in a bounded
+// background worker with a context detached from the request and a timeout; errors are logged and
+// deliver returns nil at once, so the response time does not depend on the mail server or on whether the
+// address has an account. Otherwise it sends inline and returns the sender's error.
+// send receives the context to use and the request to hand to the app's sender callback.
+func (s *Service) deliver(ctx context.Context, name string, send func(ctx context.Context, req *http.Request) error) error {
+	// Step 1: synchronous mode keeps the old behaviour (sender errors reach the caller)
+	if !s.cfg.GoAuth.EmailSendAsync() {
+		return send(ctx, request(ctx))
+	}
+	// Step 2: copy the request so the sender never reads one the server has already finished with
+	req := request(ctx)
+	s.mail.Go(ctx, name, func(bg context.Context) error {
+		var r *http.Request
+		if req != nil {
+			r = req.Clone(bg)
+		}
+		return send(bg, r)
+	})
+	return nil
+}
+
+// WaitForEmails blocks until every background email send started so far has finished (tests, shutdown).
+func (s *Service) WaitForEmails() { s.mail.Wait() }
 
 // isNotFound reports whether err is a repository "not found" (both repository implementations return a 404 AuthError).
 func isNotFound(err error) bool {

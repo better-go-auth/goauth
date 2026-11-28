@@ -85,6 +85,7 @@ func setupIsolatedEmailOTPHarness(t *testing.T, cfg emailotpconfig.EmailOTPConfi
 	}
 	hooks := plugins.NewHookRegistry()
 	authCfg := config.AuthConfig{
+		GoAuth:  config.GoAuthConfig{SendEmailAsync: config.SyncEmail()}, // tests read the captured OTP right after the response
 		Secret:  "test-secret-at-least-32-chars-long!",
 		AppName: "Email OTP Feature Test",
 		Session: config.Session{ExpiresIn: 24 * time.Hour},

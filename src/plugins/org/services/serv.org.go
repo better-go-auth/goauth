@@ -373,6 +373,12 @@ func (s *OrgService) CheckSlug(ctx context.Context, slug string) (bool, error) {
 	return true, nil
 }
 
+// legacyOwnerOnly lists the operations goauth's legacy mode reserves for the owner (the same pair
+// legacyRole.Allows denies the built-in admin).
+func legacyOwnerOnly(resource, action string) bool {
+	return resource == "organization" && (action == "delete" || action == "update-role")
+}
+
 // isOrgAdmin reports whether the requester may perform resource:action in orgID.
 // Legacy mode keeps goauth's owner/admin rule and additionally accepts any role (Config.Roles,
 // dynamic DB roles, multi-role strings) granted the permission; better-auth mode checks the
@@ -383,10 +389,16 @@ func (s *OrgService) isOrgAdmin(ctx context.Context, orgID, requestingUserID, re
 	if err != nil || requester == nil {
 		return false
 	}
-	// Step 2: legacy owner/admin shortcut (multi-role aware)
+	// Step 2: legacy owner/admin shortcut (multi-role aware). The owner may do everything; the admin
+	// may do everything except the owner-only operations (organization:delete, organization:update-role),
+	// which fall through to the permission check below (denied for the built-in admin, still grantable
+	// through Config.Roles or a dynamic role)
 	if !s.Config.BetterAuthMode() {
 		for _, r := range access.SplitRoles(string(requester.Role)) {
-			if r == string(models.OrgRoleOwner) || r == string(models.OrgRoleAdmin) {
+			if r == string(models.OrgRoleOwner) {
+				return true
+			}
+			if r == string(models.OrgRoleAdmin) && !legacyOwnerOnly(resource, action) {
 				return true
 			}
 		}
@@ -589,6 +601,10 @@ func (s *OrgService) SetActiveOrganization(ctx context.Context, sessionID string
 	// Step 3: Better-Auth flow - update session via normal session service (L1 memory / Redis cache + DB).
 	// sessionID may be the session token (required for sessions kept only in secondary storage) or id.
 	if sw := s.loadSession(ctx, sessionID, userId); sw != nil {
+		// switching to another organization drops the active team (it belongs to the previous organization)
+		if !sameOrgID(sw.Session.ActiveOrganizationID, orgID) {
+			data["ActiveTeamID"] = (*string)(nil)
+		}
 		updatedSession, _ = s.sessionMgr.Update(ctx, sw, data)
 	}
 
@@ -598,6 +614,9 @@ func (s *OrgService) SetActiveOrganization(ctx context.Context, sessionID string
 			// only the caller's own session row
 			if dbSess, err := sRepo.FindSessionByID(ctx, sessionID); err != nil || dbSess == nil || dbSess.UserID != userId {
 				return nil, fmt.Errorf("orgsvc: failed to update active organization on session")
+			} else if !sameOrgID(dbSess.ActiveOrganizationID, orgID) {
+				// switching to another organization drops the active team
+				data["ActiveTeamID"] = (*string)(nil)
 			}
 			sess, err := sRepo.UpdateSession(ctx, sessionID, data)
 			if err == nil && sess != nil {
@@ -620,6 +639,19 @@ func (s *OrgService) SetActiveOrganization(ctx context.Context, sessionID string
 	}
 
 	return updatedSession, nil
+}
+
+// sameOrgID reports whether two optional organization IDs name the same organization (nil and "" both mean
+// "no organization").
+func sameOrgID(a, b *string) bool {
+	av, bv := "", ""
+	if a != nil {
+		av = *a
+	}
+	if b != nil {
+		bv = *b
+	}
+	return av == bv
 }
 
 // ─── Admin Org Management ─────────────────────────────────────────────────────

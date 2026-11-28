@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -73,7 +74,11 @@ func (s *OneTimeTokenService) StoredToken(token string) (string, error) {
 	switch {
 	case st.Mode == config.StoreTokenHashed:
 		return DefaultKeyHasher(token), nil
-	case st.Mode == config.StoreTokenCustom && st.Hash != nil:
+	case st.Mode == config.StoreTokenCustom:
+		// never fall back to plain storage when the hasher is missing (the plugin refuses it at init too)
+		if st.Hash == nil {
+			return "", errors.New("one-time-token: custom-hasher store has no Hash function")
+		}
 		return st.Hash(token)
 	default:
 		return token, nil

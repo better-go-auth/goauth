@@ -84,7 +84,11 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 	if ictx == nil {
 		return errors.New("one-time-token: init context is required")
 	}
-	// Step 1: shared plugin runtime (sessions, cookies, origin check)
+	// Step 1: a custom-hasher store without a Hash would silently store tokens in plain text
+	if p.config.StoreToken.Mode == config.StoreTokenCustom && p.config.StoreToken.Hash == nil {
+		return errors.New("one-time-token: StoreToken mode custom-hasher requires a Hash function")
+	}
+	// Step 1b: shared plugin runtime (sessions, cookies, origin check)
 	kit, err := pluginkit.New(ictx)
 	if err != nil {
 		return err

@@ -60,11 +60,13 @@ func (opts *AuthConfig) SetDefaults() {
 	if opts.EmailAndPassword.ResetPasswordTokenExpiresIn <= 0 {
 		opts.EmailAndPassword.ResetPasswordTokenExpiresIn = time.Hour
 	}
-	// 7. Cache SecureCookies/CookieDomain to avoid url.Parse per request
+	// 7. Cache SecureCookies/CookieDomain to avoid url.Parse per request. The uncached getters are used so
+	// a second SetDefaults call (after BaseURL or Advanced changed) recomputes instead of re-reading the
+	// values cached by the first call.
 	{
-		sc := opts.SecureCookiesCached()
+		sc := opts.SecureCookies()
 		opts.cachedSecure = &sc
-		opts.cachedCookieDomain = opts.CookieDomainCached()
+		opts.cachedCookieDomain = opts.CookieDomain()
 		opts.cachedDomainOnce = true
 	}
 
@@ -102,8 +104,10 @@ func (opts *AuthConfig) SetDefaults() {
 		if opts.Session.CookieCache.Version == "" {
 			opts.Session.CookieCache.Version = "1"
 		}
-		if opts.Session.CookieCache.RefreshCache != nil && opts.Session.CookieCache.RefreshCache.UpdateAge <= 0 {
-			opts.Session.CookieCache.RefreshCache.UpdateAge = opts.Session.CookieCache.MaxAge / 5
+		// only an enabled refresh gets an UpdateAge: a non-zero UpdateAge by itself makes IsRefreshEnabled true,
+		// so filling it for a disabled RefreshCache would switch the refresh on
+		if rc := opts.Session.CookieCache.RefreshCache; rc != nil && rc.Enabled && rc.UpdateAge <= 0 {
+			rc.UpdateAge = opts.Session.CookieCache.MaxAge / 5
 		}
 	}
 }
@@ -123,6 +127,16 @@ func (opts *AuthConfig) Validate() error {
 	u, err := url.Parse(opts.BaseURL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return fmt.Errorf("goauth: BaseURL %q must be an absolute URL", opts.BaseURL)
+	}
+	// links, redirects and the Secure cookie flag are derived from it, so only http(s) makes sense
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("goauth: BaseURL %q must use the http or https scheme", opts.BaseURL)
+	}
+	// a password length window with no valid value would reject every sign-up and reset
+	if opts.EmailAndPassword.MinPasswordLength > 0 && opts.EmailAndPassword.MaxPasswordLength > 0 &&
+		opts.EmailAndPassword.MinPasswordLength > opts.EmailAndPassword.MaxPasswordLength {
+		return fmt.Errorf("goauth: EmailAndPassword.MinPasswordLength (%d) must not exceed MaxPasswordLength (%d)",
+			opts.EmailAndPassword.MinPasswordLength, opts.EmailAndPassword.MaxPasswordLength)
 	}
 
 	// 2. Validate CrossSubDomainCookies requirements

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/better-go-auth/goauth/src/app/repository/repo_interfaces"
+	"github.com/better-go-auth/goauth/src/common/autherr"
 	"github.com/better-go-auth/goauth/src/common/dtos"
 	"github.com/better-go-auth/goauth/src/models"
 	"github.com/better-go-auth/goauth/src/models/enums"
@@ -31,6 +32,7 @@ func Run(t *testing.T, newRepos Factory) {
 	t.Run("session queries", func(t *testing.T) { testSessionQueries(t, newRepos(t)) })
 	t.Run("accounts", func(t *testing.T) { testAccounts(t, newRepos(t)) })
 	t.Run("verifications", func(t *testing.T) { testVerifications(t, newRepos(t)) })
+	t.Run("update contract (phase 6)", func(t *testing.T) { testUpdateContract(t, newRepos(t)) })
 }
 
 func newUser(email string) *models.User {
@@ -565,4 +567,62 @@ func testSoftDeleteUser(t *testing.T, r repo_interfaces.IAuthRepos) {
 	again.Username = &name
 	_, err = r.CreateUser(ctx, again)
 	require.NoError(t, err, "a soft-deleted user's unique fields can be reused")
+}
+
+// testUpdateContract (Phase 6.5, A §3.7): updates never touch soft-deleted users, a missing target is a
+// NotFound error (not a raw driver error and not a silent success), and an update cannot take another
+// user's email.
+func testUpdateContract(t *testing.T, r repo_interfaces.IAuthRepos) {
+	ctx := context.Background()
+
+	t.Run("update email cannot collide with another user", func(t *testing.T) {
+		a := mustCreateUser(t, r, "upd-a@example.com")
+		mustCreateUser(t, r, "upd-b@example.com")
+		_, err := r.UpdateUser(ctx, a.ID, map[string]interface{}{"Email": "upd-b@example.com"})
+		require.Error(t, err, "the email unique constraint applies to updates")
+		got, err := r.FindUserByID(ctx, a.ID)
+		require.NoError(t, err)
+		require.Equal(t, "upd-a@example.com", got.Email, "a refused update leaves the row alone")
+		// a free address is fine, and the user may keep its own
+		_, err = r.UpdateUser(ctx, a.ID, map[string]interface{}{"Email": "upd-a2@example.com"})
+		require.NoError(t, err)
+		_, err = r.UpdateUser(ctx, a.ID, map[string]interface{}{"Email": "upd-a2@example.com", "Name": "same email"})
+		require.NoError(t, err)
+	})
+
+	t.Run("soft-deleted users are not updated", func(t *testing.T) {
+		u := mustCreateUser(t, r, "upd-soft@example.com")
+		require.NoError(t, r.SoftDeleteUser(ctx, u.ID))
+		_, err := r.UpdateUser(ctx, u.ID, map[string]interface{}{"Name": "back from the dead"})
+		require.Error(t, err)
+		require.True(t, autherr.IsNotFound(err), "want a NotFound error, got %v", err)
+		_, err = r.FindUserByID(ctx, u.ID)
+		require.Error(t, err, "the tombstone stays hidden")
+	})
+
+	t.Run("soft delete of a missing or deleted user is NotFound", func(t *testing.T) {
+		require.True(t, autherr.IsNotFound(r.SoftDeleteUser(ctx, "no-such-user")))
+		u := mustCreateUser(t, r, "upd-soft2@example.com")
+		require.NoError(t, r.SoftDeleteUser(ctx, u.ID))
+		require.True(t, autherr.IsNotFound(r.SoftDeleteUser(ctx, u.ID)), "a second soft delete must not rewrite the tombstone")
+	})
+
+	t.Run("missing user and account are NotFound", func(t *testing.T) {
+		_, err := r.UpdateUser(ctx, "no-such-user", map[string]interface{}{"Name": "x"})
+		require.True(t, autherr.IsNotFound(err), "UpdateUser: %v", err)
+		_, err = r.UpdateAccount(ctx, "no-such-account", map[string]interface{}{"Password": "x"})
+		require.True(t, autherr.IsNotFound(err), "UpdateAccount: %v", err)
+	})
+
+	t.Run("a no-op update of a live row still succeeds", func(t *testing.T) {
+		u := mustCreateUser(t, r, "upd-noop@example.com")
+		_, err := r.UpdateUser(ctx, u.ID, map[string]interface{}{"Name": u.Name})
+		require.NoError(t, err, "MySQL reports 0 affected rows for an unchanged row; that is not 'not found'")
+		_, err = r.UpdateUser(ctx, u.ID, map[string]interface{}{})
+		require.NoError(t, err)
+		acc, err := r.CreateAccount(ctx, &models.Account{UserID: u.ID, AccountID: "noop", ProviderID: models.ProvGithub})
+		require.NoError(t, err)
+		_, err = r.UpdateAccount(ctx, acc.ID, map[string]interface{}{"AccountID": "noop"})
+		require.NoError(t, err)
+	})
 }

@@ -111,7 +111,12 @@ func (r *VerificationRepo) DeleteVerificationsByValue(ctx context.Context, ident
 	escaped = strings.ReplaceAll(escaped, "%", "!%")
 	escaped = strings.ReplaceAll(escaped, "_", "!_")
 	// Step 2: delete every row with that value whose identifier starts with the prefix
-	if err := db.Where("value = ? AND identifier LIKE ? ESCAPE '!'", value, escaped+"%").Delete(&models.Verification{}).Error; err != nil {
+	// (column names go through gormutil.Col so a renamed column keeps working)
+	cond := clause.Expr{
+		SQL:  "? = ? AND ? LIKE ? ESCAPE '!'",
+		Vars: []any{gormutil.Col(r.db, &models.Verification{}, "Value"), value, gormutil.Col(r.db, &models.Verification{}, "Identifier"), escaped + "%"},
+	}
+	if err := db.Where(cond).Delete(&models.Verification{}).Error; err != nil {
 		return fmt.Errorf("gorm/verification: delete by value: %w", err)
 	}
 	return nil

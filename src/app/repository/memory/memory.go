@@ -174,6 +174,15 @@ func (r *Repos) UpdateUser(_ context.Context, id string, data map[string]interfa
 		return nil, err
 	}
 	next.Email = strings.ToLower(strings.TrimSpace(next.Email))
+	// the email stays unique and non-empty (CreateUser's rules, like the GORM unique index)
+	if next.Email == "" {
+		return nil, errors.New("memory: user email is required")
+	}
+	for oid, other := range r.users {
+		if oid != id && other.Email == next.Email {
+			return nil, errors.New("memory: user email already exists")
+		}
+	}
 	if r.phoneTaken(next.PhoneNumber, id) {
 		return nil, errors.New("memory: user phone number already exists")
 	}
@@ -216,7 +225,8 @@ func (r *Repos) SoftDeleteUser(_ context.Context, id string) error {
 	defer r.mu.Unlock()
 	u, ok := r.liveUser(id)
 	if !ok {
-		return nil
+		// an unknown or already deleted user is not found, like the GORM repository
+		return notFound("user")
 	}
 	now := time.Now().UTC()
 	u.DeletedAt = &now
@@ -287,6 +297,11 @@ func (r *Repos) ListUsers(_ context.Context, filter repo_interfaces.UserFilter, 
 func (r *Repos) CreateSession(_ context.Context, session *models.Session) (*models.Session, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.createSessionLocked(session)
+}
+
+// createSessionLocked stores a copy of session; the caller holds r.mu.
+func (r *Repos) createSessionLocked(session *models.Session) (*models.Session, error) {
 	if err := r.checkToken(session); err != nil {
 		return nil, err
 	}
@@ -308,17 +323,22 @@ func (r *Repos) checkToken(session *models.Session) error {
 	return nil
 }
 
-func (r *Repos) UpsertSession(ctx context.Context, session *models.Session) (*models.Session, error) {
+// UpsertSession updates the session with the same ID or creates it. The whole check-and-write runs under
+// one lock, so two concurrent upserts cannot both take the "create" branch, and the returned value is a
+// copy of the stored row (not the caller's pointer).
+func (r *Repos) UpsertSession(_ context.Context, session *models.Session) (*models.Session, error) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	// Step 1: no such session yet → create it
 	existing, ok := r.sessions[session.ID]
 	if !ok || session.ID == "" {
-		r.mu.Unlock()
-		return r.CreateSession(ctx, session)
+		return r.createSessionLocked(session)
 	}
-	defer r.mu.Unlock()
+	// Step 2: the token must stay unique
 	if err := r.checkToken(session); err != nil {
 		return nil, err
 	}
+	// Step 3: update the mutable fields of the stored row and return a copy of it
 	existing.Token = session.Token
 	existing.DeviceToken = session.DeviceToken
 	existing.ActiveOrganizationID = session.ActiveOrganizationID
@@ -326,7 +346,8 @@ func (r *Repos) UpsertSession(ctx context.Context, session *models.Session) (*mo
 	existing.ActiveOrganizationType = session.ActiveOrganizationType
 	existing.ExpiresAt = session.ExpiresAt
 	existing.UpdatedAt = time.Now().UTC()
-	return session, nil
+	c := *existing
+	return &c, nil
 }
 
 func (r *Repos) FindSessionByID(_ context.Context, id string) (*models.Session, error) {

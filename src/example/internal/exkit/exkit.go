@@ -97,6 +97,9 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		BaseURL:        opts.BaseURL,
 		Secret:         Secret,
 		TrustedOrigins: []string{"http://localhost:*", "http://127.0.0.1:*"},
+		// the examples' senders only print to an outbox that the demos (and tests) read right after the
+		// request, so they send inline; production apps keep the background default (GoAuth.SendEmailAsync)
+		GoAuth: config.GoAuthConfig{SendEmailAsync: config.SyncEmail()},
 	}
 	if opts.Configure != nil {
 		opts.Configure(&authCfg)

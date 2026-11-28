@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -256,10 +257,12 @@ func (s *MagicLinkService) Verify(ctx context.Context, token string) (*VerifyRes
 		updated, err := s.kit.Repos.UpdateUser(ctx, user.ID, map[string]interface{}{"EmailVerified": true})
 		if err == nil && updated != nil {
 			user = updated
+			s.kit.RefreshUser(ctx, user)
 		} else {
-			user.EmailVerified = true
+			// the database still says "not verified": the session must not claim otherwise (the sign-in itself
+			// is proven by the link, so it goes on)
+			slog.Error("magic-link: failed to mark the email verified", "userID", user.ID, "error", err)
 		}
-		s.kit.RefreshUser(ctx, user)
 	}
 
 	// Step 5: create the session (BeforeSessionCreate hooks such as the admin ban check may veto it)
