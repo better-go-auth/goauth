@@ -162,7 +162,8 @@ func VerifyJWT(ctx context.Context, client *http.Client, token string, check IDT
 	if len(algs) == 0 {
 		algs = []string{"RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256", "PS384", "PS512"}
 	}
-	opts := []jwt.ParserOption{jwt.WithValidMethods(algs), jwt.WithLeeway(5 * time.Second)}
+	// an id_token without "exp" would never expire: require it
+	opts := []jwt.ParserOption{jwt.WithValidMethods(algs), jwt.WithLeeway(5 * time.Second), jwt.WithExpirationRequired()}
 	if check.MaxAge > 0 {
 		opts = append(opts, jwt.WithIssuedAt())
 	}
@@ -177,6 +178,10 @@ func VerifyJWT(ctx context.Context, client *http.Client, token string, check IDT
 	}, opts...)
 	if err != nil {
 		return nil, err
+	}
+	// Step 2b: an id_token identifies a user through "sub": an empty subject is never acceptable
+	if sub, _ := claims["sub"].(string); sub == "" {
+		return nil, errors.New("social: id token has no sub")
 	}
 	// Step 3: issuer
 	if len(check.Issuers) > 0 {

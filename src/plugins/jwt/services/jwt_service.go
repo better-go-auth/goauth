@@ -385,6 +385,14 @@ func (s *JWTService) VerifyJWT(ctx context.Context, tokenStr string, issuer stri
 	if matchedKey == nil {
 		return nil, fmt.Errorf("jwt: no jwk found for kid: %s", kid)
 	}
+	// a retired key (past ExpiresAt + GracePeriod) is no longer published in the JWKS and must not verify
+	gracePeriod := s.config.Jwks.GracePeriod
+	if gracePeriod <= 0 {
+		gracePeriod = 30 * 24 * time.Hour
+	}
+	if matchedKey.ExpiresAt != nil && matchedKey.ExpiresAt.Add(gracePeriod).Before(time.Now()) {
+		return nil, fmt.Errorf("jwt: jwk %s is retired", kid)
+	}
 
 	// Step 3: verify the signature with the key's public key, accepting only the key's algorithm
 	pubKey, err := parsePublicJWK(matchedKey.PublicKey)
@@ -395,7 +403,7 @@ func (s *JWTService) VerifyJWT(ctx context.Context, tokenStr string, issuer stri
 
 	token, err := jwt.Parse(tokenStr, func(t *jwt.Token) (any, error) {
 		return pubKey, nil
-	}, jwt.WithValidMethods([]string{alg}))
+	}, jwt.WithValidMethods([]string{alg}), jwt.WithExpirationRequired())
 	if err != nil {
 		return nil, fmt.Errorf("jwt: verify failed: %w", err)
 	}
@@ -456,7 +464,7 @@ func (s *JWTService) VerifyJWT(ctx context.Context, tokenStr string, issuer stri
 		}
 	}
 
-	if _, ok := claims["sub"]; !ok {
+	if sub, ok := claims["sub"].(string); !ok || sub == "" {
 		return nil, errors.New("jwt: missing sub claim")
 	}
 

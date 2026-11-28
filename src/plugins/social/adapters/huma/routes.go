@@ -38,7 +38,7 @@ func Register(kit *pluginkit.Kit, api huma.API, h *Handler) {
 
 	pluginkit.Register(kit, api, pluginkit.Route{
 		OperationID: OpHandleOAuthCallbackP, Method: http.MethodPost, Path: "/callback/{id}",
-		Summary: "OAuth callback (form_post)", Tags: tags, Access: pluginkit.Public, Hidden: true,
+		Summary: "OAuth callback (form_post)", Tags: tags, Access: pluginkit.Public, SkipOriginCheck: true, Hidden: true,
 	}, h.CallbackPost)
 
 	pluginkit.Register(kit, api, pluginkit.Route{

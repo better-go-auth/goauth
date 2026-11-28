@@ -306,9 +306,16 @@ func (s *Service) parseState(ctx context.Context, state string) (*StateData, []h
 				return nil, nil, &StateError{Code: "state_mismatch", ErrorURL: data.ErrorURL, Message: "State mismatch: State not persisted correctly"}
 			}
 		}
-		// Step 4b: one-time use
+		// Step 4b: one-time use. The delete is atomic (it only succeeds while the row still holds the value we
+		// read), so of two concurrent callbacks with the same state only one proceeds
 		cookies = append(cookies, s.kit.Cookies.ExpireCookie(StateCookie))
-		_ = s.kit.Repos.DeleteVerificationByIdentifier(ctx, state)
+		consumed, err := s.kit.Repos.DeleteVerificationIfValue(ctx, v.ID, v.Value)
+		if err != nil {
+			return nil, cookies, &StateError{Code: "internal_server_error", ErrorURL: data.ErrorURL, Message: autherr.Internal(ctx, err).Message}
+		}
+		if !consumed {
+			return nil, cookies, &StateError{Code: "state_mismatch", ErrorURL: data.ErrorURL, Message: "State mismatch: verification already used"}
+		}
 	}
 
 	// Step 5: the payload carries its own expiry

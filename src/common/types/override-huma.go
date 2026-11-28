@@ -21,6 +21,11 @@ const opMetaKey = "goauth"
 // host transformers), as better-auth clients expect exact payloads.
 const RawBodyMetaKey = "goauth.rawBody"
 
+// SkipOriginCheckMetaKey marks operations (OAuth callbacks) that validate their own redirect targets and
+// state, so neither the route's nor the global security middleware's Origin/Referer check applies (Apple's
+// response_mode=form_post POSTs from appleid.apple.com).
+const SkipOriginCheckMetaKey = "goauth.skipOriginCheck"
+
 // NewError builds goauth's Better Auth style error ({"code","message"}).
 // Request body validation failures (422) are reported as 400 VALIDATION_ERROR, like Better Auth.
 func NewError(status int, msg string, errs ...error) huma.StatusError {

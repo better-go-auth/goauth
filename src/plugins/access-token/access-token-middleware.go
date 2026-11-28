@@ -114,13 +114,8 @@ func (p *Plugin) buildMiddleware(authCfg config.AuthConfig) func(ctx huma.Contex
 									}
 									// 4. Write set-auth-token (and expose it for CORS) on both Huma context and ResponseWriter
 									innerCtx.SetHeader("set-auth-token", tokens.AccessToken)
-									curExp := innerCtx.Header("Access-Control-Expose-Headers")
-									innerCtx.SetHeader("Access-Control-Expose-Headers", appendExposedHeader(curExp, "set-auth-token"))
-									if _, hw := safeHumagoUnwrap(innerCtx); hw != nil {
-										hw.Header().Set("set-auth-token", tokens.AccessToken)
-										hwExp := hw.Header().Get("Access-Control-Expose-Headers")
-										hw.Header().Set("Access-Control-Expose-Headers", appendExposedHeader(hwExp, "set-auth-token"))
-									}
+									// append to the response's Access-Control-Expose-Headers, keeping earlier values
+									humaadapter.ExposeResponseHeader(innerCtx, "set-auth-token")
 								},
 							}
 							refreshedTokenCtx = wrapped

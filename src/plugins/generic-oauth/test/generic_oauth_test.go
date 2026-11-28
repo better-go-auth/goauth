@@ -463,12 +463,21 @@ func TestLink(t *testing.T) {
 			t.Fatal("duplicate account")
 		}
 	})
-	t.Run("unverified provider email still links (generic-oauth has no trust check)", func(t *testing.T) {
+	// Phase 5.3: generic-oauth shares the social plugin's link policy: an unverified provider email only
+	// links when the provider is trusted (it used to link unconditionally)
+	t.Run("unverified provider email is refused unless the provider is trusted", func(t *testing.T) {
 		e := newEnv(t)
 		signUpEmail(t, e, "fake.user@example.com")
 		e.fake.SetUser(socialtest.Profile{Sub: "u", Email: "fake.user@example.com", EmailVerified: false, Name: "U"})
-		if loc := location(t, e.linkFlow(t, map[string]any{})); loc != "/settings" {
-			t.Fatalf("got %s", loc)
+		expectErrorRedirect(t, e.linkFlow(t, map[string]any{}), defaultErrorURL, "unable_to_link_account")
+
+		trusted := newEnv(t, envOpts{plugin: func(_ *socialtest.Provider, cfg *goconfig.Config) {
+			cfg.AccountLinking.TrustedProviders = []string{"fake"}
+		}})
+		signUpEmail(t, trusted, "fake.user@example.com")
+		trusted.fake.SetUser(socialtest.Profile{Sub: "u", Email: "fake.user@example.com", EmailVerified: false, Name: "U"})
+		if loc := location(t, trusted.linkFlow(t, map[string]any{})); loc != "/settings" {
+			t.Fatalf("trusted provider: got %s", loc)
 		}
 	})
 	t.Run("different email is refused unless allowed", func(t *testing.T) {

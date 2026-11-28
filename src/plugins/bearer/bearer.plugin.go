@@ -118,6 +118,8 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 func (p *Plugin) Middleware(authCfg config.AuthConfig) func(ctx huma.Context, next func(huma.Context)) {
 	cm := cookies.New(authCfg)
 	cookieName := cm.Name(cookies.CookieSessionToken)
+	// a stale cookie-cache payload must not outvote the bearer's session either
+	dataCookieName := cm.Name(cookies.CookieSessionData)
 
 	return func(ctx huma.Context, next func(huma.Context)) {
 		// ─── BEFORE HOOK: Convert Authorization: Bearer <token> to Session Cookie ───
@@ -151,19 +153,16 @@ func (p *Plugin) Middleware(authCfg config.AuthConfig) func(ctx huma.Context, ne
 		wrapped := &bearerContextWrapper{
 			inner:          ctx,
 			cookieName:     cookieName,
+			dropCookies:    []string{cookieName, dataCookieName},
 			injectedCookie: bearerCookieValue(cookieName, signedCookieVal),
 		}
 
 		// Also attach cookie to underlying http.Request if available
 		if hasBearer && signedCookieVal != "" {
 			if r, _ := safeHumagoUnwrap(ctx); r != nil {
-				cookieStr := bearerCookieValue(cookieName, signedCookieVal)
-				existingCookie := r.Header.Get("Cookie")
-				if existingCookie == "" {
-					r.Header.Set("Cookie", cookieStr)
-				} else if !strings.Contains(existingCookie, cookieName+"=") {
-					r.Header.Set("Cookie", existingCookie+"; "+cookieStr)
-				}
+				// a valid bearer replaces any session cookie the request already carries (expired, revoked or
+				// another user's), so a stale cookie cannot turn a valid Authorization header into a 401
+				r.Header.Set("Cookie", replaceSessionCookie(r.Header.Get("Cookie"), wrapped.dropCookies, bearerCookieValue(cookieName, signedCookieVal)))
 			}
 		}
 
@@ -226,8 +225,35 @@ func VerifyAndExtractToken(token string, secret string, requireSignature bool) (
 type bearerContextWrapper struct {
 	inner          huma.Context
 	cookieName     string
+	dropCookies    []string // cookie names removed from the request when a bearer cookie is injected
 	injectedCookie string
 	setAuthToken   string
+}
+
+// replaceSessionCookie returns the Cookie header with every cookie named in drop removed and injected added.
+func replaceSessionCookie(existing string, drop []string, injected string) string {
+	kept := make([]string, 0, 4)
+	for _, part := range strings.Split(existing, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name := part
+		if i := strings.Index(part, "="); i >= 0 {
+			name = part[:i]
+		}
+		dropped := false
+		for _, d := range drop {
+			if d != "" && strings.TrimSpace(name) == d {
+				dropped = true
+				break
+			}
+		}
+		if !dropped {
+			kept = append(kept, part)
+		}
+	}
+	return strings.Join(append(kept, injected), "; ")
 }
 
 var _ huma.Context = (*bearerContextWrapper)(nil)
@@ -263,14 +289,8 @@ func (w *bearerContextWrapper) BodyWriter() io.Writer             { return w.inn
 
 func (w *bearerContextWrapper) Header(name string) string {
 	if strings.EqualFold(name, "Cookie") && w.injectedCookie != "" {
-		existing := w.inner.Header(name)
-		if existing == "" {
-			return w.injectedCookie
-		}
-		if !strings.Contains(existing, w.cookieName+"=") {
-			return existing + "; " + w.injectedCookie
-		}
-		return existing
+		// the bearer's session replaces whatever session cookie the request carried
+		return replaceSessionCookie(w.inner.Header(name), w.dropCookies, w.injectedCookie)
 	}
 	return w.inner.Header(name)
 }
@@ -280,9 +300,7 @@ func (w *bearerContextWrapper) EachHeader(cb func(name, value string)) {
 	w.inner.EachHeader(func(name, value string) {
 		if strings.EqualFold(name, "Cookie") && w.injectedCookie != "" {
 			calledCookie = true
-			if !strings.Contains(value, w.cookieName+"=") {
-				value = value + "; " + w.injectedCookie
-			}
+			value = replaceSessionCookie(value, w.dropCookies, w.injectedCookie)
 		}
 		cb(name, value)
 	})
@@ -333,19 +351,13 @@ func (w *bearerContextWrapper) inspectSetCookie(cookieStr string) {
 
 		w.setAuthToken = val
 		w.inner.SetHeader("set-auth-token", val)
+		// append to the response's own Access-Control-Expose-Headers (never to the request header's value)
 		w.addExposedHeader("set-auth-token")
-
-		if _, hw := safeHumagoUnwrap(w.inner); hw != nil {
-			hw.Header().Set("set-auth-token", val)
-			cur := hw.Header().Get("Access-Control-Expose-Headers")
-			hw.Header().Set("Access-Control-Expose-Headers", appendExposed(cur, "set-auth-token"))
-		}
 	}
 }
 
 func (w *bearerContextWrapper) addExposedHeader(hdr string) {
-	cur := w.inner.Header("Access-Control-Expose-Headers")
-	w.inner.SetHeader("Access-Control-Expose-Headers", appendExposed(cur, hdr))
+	humaadapter.ExposeResponseHeader(w.inner, hdr)
 }
 
 func (w *bearerContextWrapper) finalizeHeaders() {

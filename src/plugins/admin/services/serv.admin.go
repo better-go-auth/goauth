@@ -202,9 +202,13 @@ func (s *AdminService) SetUserPassword(ctx context.Context, input admindtos.Admi
 }
 
 // RemoveUser deletes a user and all their sessions/accounts.
-func (s *AdminService) RemoveUser(ctx context.Context, input admindtos.AdminRemoveUserInput, _ string) error {
+func (s *AdminService) RemoveUser(ctx context.Context, input admindtos.AdminRemoveUserInput, adminUserID string) error {
 	if input.UserID == "" {
 		return autherr.New(autherr.BadRequest, "userId is required", http.StatusBadRequest)
+	}
+	// admins cannot remove themselves (better-auth YOU_CANNOT_REMOVE_YOURSELF)
+	if adminUserID != "" && input.UserID == adminUserID {
+		return adminmodels.ErrCannotRemoveYourself
 	}
 
 	// shared deletion sequence: sessions, plugin rows (UserDeleted hooks), accounts and the user row;
@@ -231,9 +235,13 @@ func (s *AdminService) RemoveUser(ctx context.Context, input admindtos.AdminRemo
 }
 
 // BanUser bans a user and terminates all active sessions.
-func (s *AdminService) BanUser(ctx context.Context, input admindtos.AdminBanUserInput, _ string) (*dtos.UserResponse, error) {
+func (s *AdminService) BanUser(ctx context.Context, input admindtos.AdminBanUserInput, adminUserID string) (*dtos.UserResponse, error) {
 	if input.UserID == "" {
 		return nil, autherr.New(autherr.BadRequest, "userId is required", http.StatusBadRequest)
+	}
+	// admins cannot ban themselves (better-auth YOU_CANNOT_BAN_YOURSELF)
+	if adminUserID != "" && input.UserID == adminUserID {
+		return nil, adminmodels.ErrCannotBanYourself
 	}
 
 	var expiresAt *time.Time
@@ -301,14 +309,39 @@ func (s *AdminService) UpdateUser(ctx context.Context, input admindtos.AdminUpda
 	if len(input.Data) == 0 {
 		return nil, autherr.New(autherr.BadRequest, "no data to update", http.StatusBadRequest)
 	}
-	// Password cannot be updated via update-user (Better Auth specification)
+	// Step 1: password cannot be updated via update-user (Better Auth specification)
 	if _, ok := input.Data["password"]; ok {
 		return nil, autherr.New(autherr.BadRequest, "password cannot be updated via update-user", http.StatusBadRequest)
 	}
 
-	updated, err := s.adminRepo.UpdateUser(ctx, input.UserID, input.Data)
+	// Step 2: map the JSON keys through the explicit allowlist (unknown or sensitive keys are rejected, so
+	// PascalCase field names and snake_case columns never reach the repository)
+	updates, err := buildUserUpdates(input.Data)
 	if err != nil {
 		return nil, err
+	}
+	updates["UpdatedAt"] = time.Now().UTC()
+
+	// Step 3: write the update
+	updated, err := s.adminRepo.UpdateUser(ctx, input.UserID, updates)
+	if err != nil {
+		return nil, err
+	}
+
+	// Step 4: keep sessions in line with the new row. A ban ends them; anything else (role, name, email...)
+	// rewrites the user copy cached in secondary storage so the change applies on the next request
+	if s.sessionMgr != nil && updated != nil {
+		if updated.Banned {
+			if _, touched := updates["Banned"]; touched {
+				if err := s.sessionMgr.DeleteUserSessions(ctx, input.UserID); err != nil {
+					return nil, fmt.Errorf("adminsvc: revoke sessions on ban: %w", err)
+				}
+			}
+		} else if refresher, ok := s.sessionMgr.(interface {
+			RefreshUser(ctx context.Context, user *models.User)
+		}); ok {
+			refresher.RefreshUser(ctx, updated)
+		}
 	}
 	u := dtos.UserFromModel(updated)
 	return &u, nil

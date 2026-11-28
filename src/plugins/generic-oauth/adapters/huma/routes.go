@@ -11,9 +11,10 @@ import (
 
 // Operation IDs (better-auth's endpoint keys).
 const (
-	OpSignInWithOAuth2  = "signInWithOAuth2"
-	OpOAuth2Callback    = "oAuth2Callback"
-	OpOAuth2LinkAccount = "oAuth2LinkAccount"
+	OpSignInWithOAuth2   = "signInWithOAuth2"
+	OpOAuth2Callback     = "oAuth2Callback"
+	OpOAuth2CallbackPost = "oAuth2CallbackPost"
+	OpOAuth2LinkAccount  = "oAuth2LinkAccount"
 )
 
 // Register mounts the generic-oauth endpoints.
@@ -31,6 +32,13 @@ func Register(kit *pluginkit.Kit, api huma.API, h *Handler) {
 		OperationID: OpOAuth2Callback, Method: http.MethodGet, Path: "/oauth2/callback/{providerId}",
 		Summary: "OAuth2 callback", Tags: tags, Access: pluginkit.Public, SkipOriginCheck: true, Hidden: true,
 	}, h.Callback)
+
+	// response_mode=form_post providers POST the callback parameters cross-site; the handler only redirects
+	// to the GET callback, which validates the state, so there is no origin check
+	pluginkit.Register(kit, api, pluginkit.Route{
+		OperationID: OpOAuth2CallbackPost, Method: http.MethodPost, Path: "/oauth2/callback/{providerId}",
+		Summary: "OAuth2 callback (form_post)", Tags: tags, Access: pluginkit.Public, SkipOriginCheck: true, Hidden: true,
+	}, h.CallbackPost)
 
 	pluginkit.Register(kit, api, pluginkit.Route{
 		OperationID: OpOAuth2LinkAccount, Method: http.MethodPost, Path: "/oauth2/link",

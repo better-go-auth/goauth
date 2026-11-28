@@ -12,7 +12,6 @@ import (
 	"time"
 
 	humaadapter "github.com/better-go-auth/goauth/src/app/adapters/huma"
-	sessionsvc "github.com/better-go-auth/goauth/src/app/services/session"
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/models/migration"
 	"github.com/better-go-auth/goauth/src/plugins"
@@ -245,11 +244,9 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 	} else {
 		cm = cookies.New(ictx.Config)
 	}
-	var sessMgr *sessionsvc.Manager
-	if sm, ok := ictx.SessionManager.(*sessionsvc.Manager); ok {
-		sessMgr = sm
-	}
-	p.resolver = humaadapter.NewResolver(sessMgr, cm)
+	// the resolver takes the ISessionManager interface, so a wrapped or custom manager works too (a nil
+	// concrete manager used to be passed here and panicked on /token)
+	p.resolver = humaadapter.NewResolver(ictx.SessionManager, cm)
 
 	p.handler = humajwt.NewJWTHandler(p.service, p.resolver)
 
@@ -265,7 +262,11 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 
 func (p *Plugin) afterGetSessionMiddleware(authCfg config.AuthConfig) func(huma.Context, func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
+		// the operation path, so a mount prefix (NewWithPrefix, groups) does not disable the header
 		path := strings.ToLower(ctx.URL().Path)
+		if op := ctx.Operation(); op != nil && op.Path != "" {
+			path = strings.ToLower(op.Path)
+		}
 		base := strings.ToLower(strings.TrimSuffix(p.basePath, "/"))
 		if base == "" {
 			base = "/api/auth"
@@ -294,14 +295,8 @@ func (p *Plugin) afterGetSessionMiddleware(authCfg config.AuthConfig) func(huma.
 					jwtTok, err := p.service.GetJWTToken(ctx.Context(), session)
 					if err == nil && jwtTok != "" {
 						ctx.SetHeader("set-auth-jwt", jwtTok)
-						cur := ctx.Header("Access-Control-Expose-Headers")
-						ctx.SetHeader("Access-Control-Expose-Headers", appendExposed(cur, "set-auth-jwt"))
-
-						if _, hw := safeHumagoUnwrap(ctx); hw != nil {
-							hw.Header().Set("set-auth-jwt", jwtTok)
-							curExp := hw.Header().Get("Access-Control-Expose-Headers")
-							hw.Header().Set("Access-Control-Expose-Headers", appendExposed(curExp, "set-auth-jwt"))
-						}
+						// append to the response's Access-Control-Expose-Headers, keeping earlier values
+						humaadapter.ExposeResponseHeader(ctx, "set-auth-jwt")
 					}
 				}
 			},

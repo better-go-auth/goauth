@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
+	serv_interfaces "github.com/better-go-auth/goauth/src/app/services/interfaces"
 	sessionsvc "github.com/better-go-auth/goauth/src/app/services/session"
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
 	"github.com/better-go-auth/goauth/src/models/dtos"
@@ -39,11 +40,17 @@ func FromBearerContext(ctx context.Context) (string, bool) {
 
 // Resolver turns the signed session cookie or bearer token into a session for Huma operations.
 type Resolver struct {
-	mgr     *sessionsvc.Manager
+	mgr     serv_interfaces.ISessionManager
 	cookies *cookies.Manager
 }
 
-func NewResolver(mgr *sessionsvc.Manager, cm *cookies.Manager) *Resolver {
+// NewResolver builds a resolver over any session manager (the concrete *session.Manager or a wrapper).
+// A nil manager, including a nil *session.Manager inside the interface, means "no sessions": Resolve
+// answers nil instead of panicking.
+func NewResolver(mgr serv_interfaces.ISessionManager, cm *cookies.Manager) *Resolver {
+	if m, ok := mgr.(*sessionsvc.Manager); ok && m == nil {
+		mgr = nil
+	}
 	return &Resolver{mgr: mgr, cookies: cm}
 }
 
@@ -76,6 +83,9 @@ func (r *Resolver) Resolve(ctx context.Context, cookieHeader string) (*dtos.Sess
 	}
 
 	// 4. Fallback to database/session manager lookup
+	if r.mgr == nil {
+		return nil, nil
+	}
 	return r.mgr.Get(ctx, tok)
 }
 
@@ -115,7 +125,7 @@ func (r *Resolver) require(fresh bool) func(huma.Context, func(huma.Context)) {
 			writeError(ctx, autherr.ErrUnauthorized)
 			return
 		}
-		if fresh && !r.mgr.IsFresh(sw) {
+		if fresh && !r.isFresh(sw) {
 			writeError(ctx, autherr.ErrSessionNotFresh)
 			return
 		}
@@ -126,8 +136,22 @@ func (r *Resolver) require(fresh bool) func(huma.Context, func(huma.Context)) {
 // WriteError writes a better-auth {code, message} error from a middleware.
 func WriteError(ctx huma.Context, e *autherr.AuthError) { writeError(ctx, e) }
 
-// Manager returns the session manager behind the resolver.
-func (r *Resolver) Manager() *sessionsvc.Manager { return r.mgr }
+// isFresh asks the manager whether the session is within FreshAge. A manager that cannot answer (a wrapper
+// without IsFresh) fails closed: the session counts as not fresh.
+func (r *Resolver) isFresh(sw *dtos.SessionWithUser) bool {
+	if f, ok := r.mgr.(interface {
+		IsFresh(*dtos.SessionWithUser) bool
+	}); ok {
+		return f.IsFresh(sw)
+	}
+	return false
+}
+
+// Manager returns the concrete session manager behind the resolver (nil when it is another implementation).
+func (r *Resolver) Manager() *sessionsvc.Manager {
+	m, _ := r.mgr.(*sessionsvc.Manager)
+	return m
+}
 
 func writeError(ctx huma.Context, e *autherr.AuthError) {
 	ctx.SetHeader("Content-Type", "application/json")

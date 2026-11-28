@@ -185,11 +185,13 @@ func TestAuthMiddleware_AuthenticateOptional_RequireAuth(t *testing.T) {
 	assert.Equal(t, http.StatusOK, resp2.StatusCode)
 	_ = resp2.Body.Close()
 
-	// 3. 3-segment access token JWT -> passes through (so downstream access token plugin can authenticate it)
+	// 3. 3-segment access token JWT nobody authenticated upstream -> 401 with RequireAuth. (It used to pass
+	// on its shape alone; an access-token plugin that verified it has already put the claims in the
+	// context, which is the fast path above the shortcut. See security_phase5_test.go for the passing case.)
 	req3, _ := http.NewRequest(http.MethodGet, server.URL+"/api/required", nil)
 	req3.Header.Set("Authorization", "Bearer header.payload.signature")
 	resp3, err := http.DefaultClient.Do(req3)
 	require.NoError(t, err)
-	assert.Equal(t, http.StatusOK, resp3.StatusCode)
+	assert.Equal(t, http.StatusUnauthorized, resp3.StatusCode)
 	_ = resp3.Body.Close()
 }

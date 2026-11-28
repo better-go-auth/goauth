@@ -22,4 +22,6 @@ var (
 	ErrNotAllowedToSetUsersEmail      = autherr.Err(http.StatusForbidden, "YOU_ARE_NOT_ALLOWED_TO_SET_USERS_EMAIL", "You are not allowed to update users email")
 	ErrNotAllowedToSetNonExistentRole = autherr.Err(http.StatusBadRequest, "YOU_ARE_NOT_ALLOWED_TO_SET_NON_EXISTENT_VALUE", "You are not allowed to set a non-existent role value")
 	ErrCannotImpersonateAdmins        = autherr.Err(http.StatusForbidden, "YOU_CANNOT_IMPERSONATE_ADMINS", "You cannot impersonate admins")
+	ErrCannotBanYourself              = autherr.Err(http.StatusBadRequest, "YOU_CANNOT_BAN_YOURSELF", "You cannot ban yourself")
+	ErrCannotRemoveYourself           = autherr.Err(http.StatusBadRequest, "YOU_CANNOT_REMOVE_YOURSELF", "You cannot remove yourself")
 )

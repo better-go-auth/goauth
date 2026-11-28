@@ -32,7 +32,8 @@ func NewAdminRepo(db *gorm.DB) repository.IAdminRepo {
 // ListUsers searches, filters, and paginates users according to admin criteria.
 func (r *AdminRepo) ListUsers(ctx context.Context, input dtos.AdminListUsersInput) ([]models.User, int64, error) {
 	user := &models.User{}
-	db := gormutil.GetDB(ctx, r.db).Model(user)
+	// soft-deleted users are tombstones: never listed
+	db := gormutil.GetDB(ctx, r.db).Model(user).Where("deleted_at IS NULL")
 
 	// Global / Field Search
 	if input.SearchValue != nil && *input.SearchValue != "" {
@@ -222,7 +223,7 @@ func (r *AdminRepo) SetUserPassword(ctx context.Context, userID, passwordHash st
 func (r *AdminRepo) SetUserRole(ctx context.Context, userID string, role enums.Role) (*models.User, error) {
 	db := getDB(ctx, r.db)
 	var user models.User
-	err := db.Where(userByID(userID), "ID").Take(&user).Error
+	err := db.Where(userByID(userID), "ID").Where("deleted_at IS NULL").Take(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, autherr.ErrUserNotFound
@@ -241,7 +242,7 @@ func (r *AdminRepo) SetUserRole(ctx context.Context, userID string, role enums.R
 func (r *AdminRepo) BanUser(ctx context.Context, userID string, reason *string, expiresAt *time.Time) (*models.User, error) {
 	db := getDB(ctx, r.db)
 	var user models.User
-	err := db.Where(userByID(userID), "ID").Take(&user).Error
+	err := db.Where(userByID(userID), "ID").Where("deleted_at IS NULL").Take(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, autherr.ErrUserNotFound
@@ -269,7 +270,7 @@ func (r *AdminRepo) BanUser(ctx context.Context, userID string, reason *string, 
 func (r *AdminRepo) UnbanUser(ctx context.Context, userID string) (*models.User, error) {
 	db := getDB(ctx, r.db)
 	var user models.User
-	err := db.Where(userByID(userID), "ID").Take(&user).Error
+	err := db.Where(userByID(userID), "ID").Where("deleted_at IS NULL").Take(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, autherr.ErrUserNotFound
@@ -360,7 +361,7 @@ func (r *AdminRepo) GetUserByEmail(ctx context.Context, email string) (*models.U
 func (r *AdminRepo) UpdateUser(ctx context.Context, userID string, updates map[string]interface{}) (*models.User, error) {
 	db := getDB(ctx, r.db)
 	user := userByID(userID)
-	res := db.Model(&models.User{}).Where(user, "ID").Updates(updates)
+	res := db.Model(&models.User{}).Where(user, "ID").Where("deleted_at IS NULL").Updates(updates)
 	if res.Error != nil {
 		return nil, fmt.Errorf("gorm/admin: update user: %w", res.Error)
 	}

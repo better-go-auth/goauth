@@ -40,7 +40,7 @@ func ResponseHooks(conf config.AuthConfig, hooks plugins.HookRegistry, cm *cooki
 	}
 	return func(ctx huma.Context, next func(huma.Context)) {
 		// Step 1: nothing to do unless a plugin listens, and only for goauth routes (under BasePath)
-		if hooks == nil || cm == nil || (!hooks.HasNewSessionHooks() && !hooks.HasResponseHooks()) || !strings.HasPrefix(ctx.URL().Path, basePath+"/") {
+		if hooks == nil || cm == nil || (!hooks.HasNewSessionHooks() && !hooks.HasResponseHooks()) || !strings.HasPrefix(operationPathOf(ctx), basePath+"/") {
 			next(ctx)
 			return
 		}
@@ -59,6 +59,17 @@ func ResponseHooks(conf config.AuthConfig, hooks plugins.HookRegistry, cm *cooki
 		// Step 4: endpoints that never wrote a status still get their cookies
 		w.finish(http.StatusOK)
 	}
+}
+
+// operationPathOf is the path the operation was registered under (BasePath + route). Unlike the request
+// URL it is unaffected by a mount prefix (humago.NewWithPrefix, a Fiber/Gin/Chi group such as /v1), so the
+// BasePath checks keep working when the API is mounted below another path. It falls back to the URL path
+// for contexts that carry no operation.
+func operationPathOf(ctx huma.Context) string {
+	if op := ctx.Operation(); op != nil && op.Path != "" {
+		return op.Path
+	}
+	return ctx.URL().Path
 }
 
 // wrappedContext is huma.Context under a field name that does not hide its Context method.
@@ -131,7 +142,7 @@ func (w *newSessionWriter) finish(status int) {
 				// Step 2: run the hooks with the (possibly bearer-rewritten) request
 				req := httpRequestOf(w.wrappedContext)
 				hookCtx := config.WithHTTPRequest(w.wrappedContext.Context(), req)
-				path := strings.TrimPrefix(w.wrappedContext.URL().Path, w.basePath)
+				path := w.operationPath()
 				err := w.hooks.TriggerNewSession(hookCtx, plugins.NewSessionEvent{Path: path, Session: sw, Request: req})
 				if err != nil {
 					// Step 3: a failing hook replaces the response; the new session cookie is not sent

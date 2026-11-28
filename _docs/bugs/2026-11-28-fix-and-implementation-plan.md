@@ -100,23 +100,23 @@ All of these are "a revoked session keeps working" bugs, so fix them together an
 - [x] **4.6** Move email-OTP `ResetPassword` hashing after OTP verification (C11b), and use rejection sampling in `generateNumericCode` (A Low).
 
 ## Phase 5: Admin, OAuth and adapters (2–3 days)
-- [ ] **5.1** (A HIGH-01) Admin `UpdateUser`: map an explicit allowlist from JSON keys to fields in the service. Reject unknown keys. Revoke or refresh sessions when role or ban changes.
-- [ ] **5.2** (N12, N13) Add the ban and remove self-checks. Add the `deleted_at IS NULL` filter to the admin repo's list, set-role, ban and unban queries.
-- [ ] **5.3** (Improvement 2, A §3.8) Share one `callbackLink` between social and generic-oauth, enforcing `LinkingEnabled` and `emailVerified`. Return errors from `UpdateAccount` on re-link (N17). Consume database state atomically.
-- [ ] **5.4** (A HIGH-10) OAuth validation:
+- [x] **5.1** (A HIGH-01) Admin `UpdateUser`: map an explicit allowlist from JSON keys to fields in the service. Reject unknown keys. Revoke or refresh sessions when role or ban changes.
+- [x] **5.2** (N12, N13) Add the ban and remove self-checks. Add the `deleted_at IS NULL` filter to the admin repo's list, set-role, ban and unban queries.
+- [x] **5.3** (Improvement 2, A §3.8) Share one `callbackLink` between social and generic-oauth, enforcing `LinkingEnabled` and `emailVerified`. Return errors from `UpdateAccount` on re-link (N17). Consume database state atomically.
+- [x] **5.4** (A HIGH-10) OAuth validation:
   - `jwt.WithExpirationRequired()` in the OIDC and jwt plugin verifiers.
   - Require a non-empty `sub`.
   - Drop JWKs past their grace period.
   - Require `userinfo.sub == id_token.sub` in the generic provider.
   - Restrict `*://` origin patterns to http and https.
   - Escape Discord scopes.
-- [ ] **5.5** (A Medium 1, 2, 3) Adapters:
+- [x] **5.5** (A Medium 1, 2, 3) Adapters:
   - Fiber: write `Set-Cookie` with `Header.Add`.
   - Match on the operation path, not the URL, in the security middleware and ResponseHooks, so prefix and group mounting keeps working.
   - Bearer, access-token and jwt: append to the response `Access-Control-Expose-Headers` instead of overwriting it.
   - Bearer: when a bearer token is present, replace the session cookie.
-- [ ] **5.6** (A HIGH-04) `AuthenticateOptional`: when `RequireAuth` is set, require `CtxClaims` to be populated after the `a.b.c` shortcut. Restore the revocation check and enforce the `Bearer` scheme.
-- [ ] **5.7** (N11) jwt plugin: give the `Resolver` the `ISessionManager` interface, or fail `Init` without a concrete manager.
+- [x] **5.6** (A HIGH-04) `AuthenticateOptional`: when `RequireAuth` is set, require `CtxClaims` to be populated after the `a.b.c` shortcut. Restore the revocation check and enforce the `Bearer` scheme.
+- [x] **5.7** (N11) jwt plugin: give the `Resolver` the `ISessionManager` interface, or fail `Init` without a concrete manager.
 
 ## Phase 6: Hardening and lower-severity items (ongoing)
 - [ ] **6.1** (C7, N18) Timing: send verification, reset and OTP emails through a background sender, with a configurable `SendAsync` that defaults to true. Run the dummy hash on every early-reject sign-in branch (phone, username).

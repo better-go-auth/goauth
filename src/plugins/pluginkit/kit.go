@@ -185,9 +185,18 @@ func Register[I, O any](k *Kit, api huma.API, r Route, handler func(context.Cont
 		Summary:     r.Summary,
 		Tags:        r.Tags,
 		Hidden:      r.Hidden,
-		Metadata:    map[string]any{types.RawBodyMetaKey: true},
+		Metadata:    routeMetadata(r),
 		Middlewares: k.Middlewares(r),
 	}, handler)
+}
+
+// routeMetadata is the operation metadata of a plugin route: raw bodies, and the origin-check opt-out.
+func routeMetadata(r Route) map[string]any {
+	md := map[string]any{types.RawBodyMetaKey: true}
+	if r.SkipOriginCheck {
+		md[types.SkipOriginCheckMetaKey] = true
+	}
+	return md
 }
 
 // rateLimit enforces rule per client IP and path when AuthConfig.RateLimit.Enabled is set,

@@ -368,8 +368,10 @@ func (p *Provider) FetchProfile(ctx context.Context, tokens socialproviders.OAut
 // DefaultProfile is better-auth's generic getUserInfo.
 func DefaultProfile(ctx context.Context, client *http.Client, tokens socialproviders.OAuth2Tokens, userInfoURL string) map[string]any {
 	// Step 1: id_token claims identifying the user
+	idSub := ""
 	if tokens.IDToken != "" {
 		if claims, err := socialproviders.DecodeJWT(tokens.IDToken); err == nil && claims != nil {
+			idSub = StringOf(claims["sub"])
 			if StringOf(claims["sub"]) != "" && StringOf(claims["email"]) != "" {
 				out := map[string]any{"id": claims["sub"], "emailVerified": claims["email_verified"], "image": claims["picture"]}
 				for k, v := range claims {
@@ -396,6 +398,11 @@ func DefaultProfile(ctx context.Context, client *http.Client, tokens socialprovi
 		subject = data["id"]
 	}
 	if StringOf(subject) == "" {
+		return nil
+	}
+	// the userinfo response must describe the same subject the id_token names: a token and an access token
+	// that belong to different users must not be mixed
+	if idSub != "" && StringOf(subject) != idSub {
 		return nil
 	}
 	verified := data["email_verified"]

@@ -410,7 +410,7 @@ func (s *Service) Callback(ctx context.Context, providerID string, q CallbackPar
 
 	// Step 5: link flow (/link-social): attach the account to the user stored in the state
 	if state.Link != nil {
-		return s.callbackLink(ctx, p, state, info, tokens, fail, cookies)
+		return s.CallbackLink(ctx, p.ID(), state, info, tokens, fail, cookies)
 	}
 
 	// Step 6: sign-in flow
@@ -442,18 +442,20 @@ func (s *Service) Callback(ctx context.Context, providerID string, q CallbackPar
 	return &Redirect{Location: target, Cookies: append(cookies, s.kit.SessionCookies(result.Session, false)...)}
 }
 
-// callbackLink is the link branch of callbackOAuth.
-func (s *Service) callbackLink(ctx context.Context, p providers.Provider, state *StateData, info providers.UserInfo, tokens *providers.OAuth2Tokens, fail func(string, ...string) *Redirect, cookies []http.Cookie) *Redirect {
+// CallbackLink is the link branch of the OAuth callback, shared by the social and generic-oauth plugins so
+// both enforce the same policy: linking enabled, trusted provider or verified provider email, matching
+// emails unless allowDifferentEmails, and no silently ignored write errors.
+func (s *Service) CallbackLink(ctx context.Context, providerID string, state *StateData, info providers.UserInfo, tokens *providers.OAuth2Tokens, fail func(string, ...string) *Redirect, cookies []http.Cookie) *Redirect {
 	// Step 1: linking policy
-	if (!s.isTrustedProvider(p.ID()) && !info.EmailVerified) || !s.cfg.LinkingEnabled() {
+	if (!s.isTrustedProvider(providerID) && !info.EmailVerified) || !s.cfg.LinkingEnabled() {
 		return fail("unable_to_link_account")
 	}
 	if !strings.EqualFold(info.Email, state.Link.Email) && !s.cfg.AccountLinking.AllowDifferentEmails {
 		return fail("email_doesn't_match")
 	}
 	// Step 2: existing account: same user refreshes its tokens, another user is refused
-	data := accountFromTokens(p.ID(), info.ID, tokens)
-	existing, err := pluginkit.AcceptNotFound(s.kit.Repos.FindAccountByProviderID(ctx, models.Providers(p.ID()), info.ID))
+	data := accountFromTokens(providerID, info.ID, tokens)
+	existing, err := pluginkit.AcceptNotFound(s.kit.Repos.FindAccountByProviderID(ctx, models.Providers(providerID), info.ID))
 	if err != nil {
 		return fail("unable_to_link_account")
 	}
@@ -462,8 +464,14 @@ func (s *Service) callbackLink(ctx context.Context, p providers.Provider, state 
 			return fail("account_already_linked_to_different_user")
 		}
 		update, err := s.tokenUpdate(data)
-		if err == nil && len(update) > 0 {
-			_, _ = s.kit.Repos.UpdateAccount(ctx, existing.ID, update)
+		if err != nil {
+			return fail("unable_to_link_account")
+		}
+		// a failed token refresh must not look like a successful link
+		if len(update) > 0 {
+			if _, err := s.kit.Repos.UpdateAccount(ctx, existing.ID, update); err != nil {
+				return fail("unable_to_link_account")
+			}
 		}
 	} else {
 		// Step 3: new account for the linking user

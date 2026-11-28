@@ -205,7 +205,10 @@ func applyExtraToUser(u *models.User, extra map[string]any) {
 		case "LastName":
 			u.LastName = s
 		case "Username":
-			u.Username = &s
+			// an empty username would collide on the unique index: keep NULL
+			if strings.TrimSpace(s) != "" {
+				u.Username = &s
+			}
 		case "DisplayName":
 			u.DisplayName = &s
 		case "Bio":
@@ -232,6 +235,10 @@ func profileUpdate(info providers.UserInfo) map[string]interface{} {
 	for k, v := range info.Extra {
 		if field, ok := extraUserFields[k]; ok {
 			if s, ok := v.(string); ok {
+				// an empty username must not overwrite (or collide on the unique index): leave it alone
+				if field == "Username" && strings.TrimSpace(s) == "" {
+					continue
+				}
 				update[field] = s
 			}
 		}

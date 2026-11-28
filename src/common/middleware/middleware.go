@@ -85,6 +85,17 @@ type IAuthMiddleware interface {
 	Authorize(operationID consts.OperationId, allowedRoles []string) func(huma.Context, func(huma.Context))
 }
 
+// bearerFromHeader returns the token of an "Authorization: Bearer <token>" header ("" for any other scheme,
+// a malformed header or the placeholder values "undefined" and "null"). The scheme is matched
+// case-insensitively, as RFC 7235 requires.
+func bearerFromHeader(h string) string {
+	parts := strings.Split(h, " ")
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || parts[1] == "undefined" || parts[1] == "null" {
+		return ""
+	}
+	return parts[1]
+}
+
 // Authenticate Middleware (Handles Session Cookie and Bearer Authentication).
 // Unaware of access tokens; authenticates purely via session cookies or session bearer tokens.
 func (m *AuthMiddleware) Authenticate() func(huma.Context, func(huma.Context)) {
@@ -97,10 +108,7 @@ func (m *AuthMiddleware) Authenticate() func(huma.Context, func(huma.Context)) {
 		}
 
 		// 2. Extract Bearer token if present
-		bearer := ""
-		if parts := strings.Split(ctx.Header("Authorization"), " "); len(parts) == 2 && parts[1] != "undefined" && parts[1] != "null" {
-			bearer = parts[1]
-		}
+		bearer := bearerFromHeader(ctx.Header("Authorization"))
 
 		// 3. Reject if no session claims resolver is set or neither bearer nor cookie header exists
 		if m.sessions == nil || (bearer == "" && ctx.Header("Cookie") == "") {
@@ -159,10 +167,7 @@ func (m *AuthMiddleware) AuthenticateOptional(opts ...AuthOpt) func(huma.Context
 		}
 
 		// 2. Extract Bearer token if present
-		bearer := ""
-		if parts := strings.Split(ctx.Header("Authorization"), " "); len(parts) == 2 && parts[1] != "undefined" && parts[1] != "null" {
-			bearer = parts[1]
-		}
+		bearer := bearerFromHeader(ctx.Header("Authorization"))
 
 		// 3. If neither bearer nor cookie header exists, or no session resolver is configured:
 		// If RequireAuth is true, reject with 401 Unauthorized; otherwise let the request pass through unauthenticated.
@@ -178,7 +183,14 @@ func (m *AuthMiddleware) AuthenticateOptional(opts ...AuthOpt) func(huma.Context
 		// 4. If the bearer token is a 3-segment access token JWT, let it pass through
 		// so that downstream access token middleware can authenticate it.
 		// Note: A bearer token was provided, satisfying the presence requirement.
+		// Upstream middlewares (access-token) run before route middlewares and have already put the verified
+		// claims in the context (step 1); reaching this point with a JWT-shaped token means nobody
+		// authenticated it, so when RequireAuth is set it must not pass on its shape alone.
 		if bearer != "" && strings.Count(bearer, ".") == 2 {
+			if requireAuth {
+				writeAuthError(ctx, autherr.ErrUnauthorized)
+				return
+			}
 			next(ctx)
 			return
 		}
@@ -197,13 +209,13 @@ func (m *AuthMiddleware) AuthenticateOptional(opts ...AuthOpt) func(huma.Context
 		}
 
 		// 6. Revocation check — if revocation store is configured, ensure session is not blacklisted
-		// if m.revocation != nil && claims.SessionID != "" {
-		// 	revoked, _ := m.revocation.IsRevoked(ctx.Context(), claims.SessionID)
-		// 	if revoked {
-		// 		writeAuthError(ctx, autherr.ErrUnauthorized)
-		// 		return
-		// 	}
-		// }
+		if m.revocation != nil && claims.SessionID != "" {
+			revoked, _ := m.revocation.IsRevoked(ctx.Context(), claims.SessionID)
+			if revoked {
+				writeAuthError(ctx, autherr.ErrUnauthorized)
+				return
+			}
+		}
 
 		// 7. Attach claims, user ID, and active org ID to context
 		stdCtx := ctx.Context()

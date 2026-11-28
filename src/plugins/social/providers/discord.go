@@ -41,10 +41,15 @@ func (p *discord) CreateAuthorizationURL(_ context.Context, in AuthorizationURLI
 	}
 	scopes = append(scopes, in.Scopes...)
 	scopes = append(scopes, p.Scope...)
-	// Step 2: discord's hand-built URL (no PKCE)
+	// Step 2: discord's hand-built URL (no PKCE). Scopes are joined with "+" (a space) after each one is
+	// escaped, so a scope containing "&" or "#" cannot inject extra query parameters
+	escaped := make([]string, len(scopes))
+	for i, sc := range scopes {
+		escaped[i] = url.QueryEscape(sc)
+	}
 	raw := fmt.Sprintf("%s?scope=%s&response_type=code&client_id=%s&redirect_uri=%s&state=%s&prompt=%s",
-		pick(p.AuthorizationEndpoint, discordAuthURL), strings.Join(scopes, "+"), p.ClientID,
-		url.QueryEscape(pick(p.RedirectURI, in.RedirectURI)), in.State, pick(p.Prompt, "none"))
+		pick(p.AuthorizationEndpoint, discordAuthURL), strings.Join(escaped, "+"), url.QueryEscape(p.ClientID),
+		url.QueryEscape(pick(p.RedirectURI, in.RedirectURI)), url.QueryEscape(in.State), url.QueryEscape(pick(p.Prompt, "none")))
 	if slices.Contains(scopes, "bot") && p.permissions != nil {
 		raw += "&permissions=" + strconv.Itoa(*p.permissions)
 	}

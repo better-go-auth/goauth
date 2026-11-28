@@ -208,6 +208,11 @@ func (h *AdminHandler) UpdateUser(ctx context.Context, input *humatypes.HumaReqB
 		return nil, humaauth.RespondErr(err)
 	}
 
+	// Step 3: an admin cannot ban themselves through update-user either
+	if b, ok := input.Body.Data["banned"].(bool); ok && b && input.Body.UserID == session.User.ID {
+		return nil, humaauth.RespondErr(adminconfig.ErrCannotBanYourself)
+	}
+
 	user, err := h.Admin.UpdateUser(ctx, input.Body)
 	if err != nil {
 		return nil, humaauth.RespondErr(err)
@@ -280,7 +285,7 @@ func (h *AdminHandler) checkUpdateUserFields(session *dtos.SessionWithUser, data
 		}
 	}
 	// Step 3: email fields
-	if has("email") || has("emailVerified") {
+	if has("email") || has("emailVerified") || has("phoneNumberVerified") {
 		if !h.can(session, adminconfig.PermUserSetEmail) {
 			return adminconfig.ErrNotAllowedToSetUsersEmail
 		}

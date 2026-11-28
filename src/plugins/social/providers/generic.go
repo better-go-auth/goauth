@@ -162,6 +162,14 @@ func (p *generic) GetUserInfo(ctx context.Context, tokens UserInfoInput) (*UserI
 		}
 		profile = claims
 	}
+	// Step 2b: userinfo must name the same subject as the id_token (the access token may be client supplied)
+	if profile != nil && claims != nil {
+		if idSub := stringOf(claims["sub"]); idSub != "" {
+			if sub := profileString(profile, "sub", "id"); sub != idSub {
+				return nil, nil
+			}
+		}
+	}
 	// Step 3: normalize the standard OIDC claims
 	return ProfileToUserInfo(&p.ProviderOptions, profile), nil
 }

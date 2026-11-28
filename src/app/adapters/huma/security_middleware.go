@@ -5,6 +5,7 @@ import (
 
 	sessionsvc "github.com/better-go-auth/goauth/src/app/services/session"
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
+	"github.com/better-go-auth/goauth/src/common/types"
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/models/dtos"
 	"github.com/better-go-auth/goauth/src/providers/cookies"
@@ -45,7 +46,12 @@ func SecurityMiddleware(conf config.AuthConfig, mgr *sessionsvc.Manager, cm *coo
 		}
 
 		// 1. Origin/Referer CSRF check on mutating auth endpoints (core and plugins), optionally on every route
-		if checkOriginEverywhere || (checkAuthOrigin && underBasePath(ctx, basePath)) {
+		// (routes that validate their own state, like the OAuth callbacks, opt out through operation metadata)
+		skipOrigin := false
+		if op := ctx.Operation(); op != nil && op.Metadata[types.SkipOriginCheckMetaKey] == true {
+			skipOrigin = true
+		}
+		if !skipOrigin && (checkOriginEverywhere || (checkAuthOrigin && underBasePath(ctx, basePath))) {
 			if err := OriginError(ctx, conf, origins, false); err != nil {
 				writeError(ctx, err)
 				return
@@ -74,7 +80,8 @@ func underBasePath(ctx huma.Context, basePath string) bool {
 	if basePath == "" {
 		return true
 	}
-	p := ctx.URL().Path
+	// the operation path, not the URL: a mount prefix (NewWithPrefix, groups) must not disable the check
+	p := operationPathOf(ctx)
 	return p == basePath || strings.HasPrefix(p, basePath+"/")
 }
 

@@ -3,7 +3,10 @@ package humagenericoauth
 
 import (
 	"context"
+	"encoding/json"
+	"mime"
 	"net/http"
+	"net/url"
 
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
 	godtos "github.com/better-go-auth/goauth/src/plugins/generic-oauth/dtos"
@@ -107,5 +110,40 @@ func (h *Handler) Callback(ctx context.Context, in *callbackInput) (*redirectOut
 	if err != nil {
 		return nil, err
 	}
+	return &redirectOutput{Status: http.StatusFound, Location: r.Location, SetCookie: r.Cookies}, nil
+}
+
+type callbackPostInput struct {
+	ProviderID       string `path:"providerId"`
+	Code             string `query:"code"`
+	Error            string `query:"error"`
+	ErrorDescription string `query:"error_description"`
+	State            string `query:"state"`
+	Iss              string `query:"iss"`
+	ContentType      string `header:"Content-Type"`
+	RawBody          []byte
+}
+
+// CallbackPost handles response_mode=form_post providers by redirecting to the GET callback (so the
+// SameSite=Lax state cookie is sent) with the body and query parameters merged.
+func (h *Handler) CallbackPost(ctx context.Context, in *callbackPostInput) (*redirectOutput, error) {
+	// Step 1: the body is form-encoded (form_post) or JSON
+	var body services.CallbackParams
+	if mt, _, _ := mime.ParseMediaType(in.ContentType); mt == "application/json" {
+		var j struct {
+			Code             string `json:"code"`
+			Error            string `json:"error"`
+			ErrorDescription string `json:"error_description"`
+			State            string `json:"state"`
+			Iss              string `json:"iss"`
+		}
+		_ = json.Unmarshal(in.RawBody, &j)
+		body = services.CallbackParams{Code: j.Code, Error: j.Error, ErrorDescription: j.ErrorDescription, State: j.State, Iss: j.Iss}
+	} else if vals, err := url.ParseQuery(string(in.RawBody)); err == nil {
+		body = services.CallbackParams{Code: vals.Get("code"), Error: vals.Get("error"), ErrorDescription: vals.Get("error_description"), State: vals.Get("state"), Iss: vals.Get("iss")}
+	}
+	// Step 2: query values win over body values
+	query := services.CallbackParams{Code: in.Code, Error: in.Error, ErrorDescription: in.ErrorDescription, State: in.State, Iss: in.Iss}
+	r := h.Service.PostCallbackRedirect(in.ProviderID, body, query)
 	return &redirectOutput{Status: http.StatusFound, Location: r.Location, SetCookie: r.Cookies}, nil
 }

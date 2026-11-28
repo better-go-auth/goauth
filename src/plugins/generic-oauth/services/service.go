@@ -8,10 +8,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
-	"github.com/better-go-auth/goauth/src/models"
 	"github.com/better-go-auth/goauth/src/models/dtos"
 	"github.com/better-go-auth/goauth/src/plugins/generic-oauth/config"
 	godtos "github.com/better-go-auth/goauth/src/plugins/generic-oauth/dtos"
@@ -200,6 +200,29 @@ type CallbackParams struct {
 	Iss              string
 }
 
+// PostCallbackRedirect is the POST /oauth2/callback/{providerId} (form_post) answer: merge body and query, then
+// redirect to the GET callback so the SameSite=Lax cookies are sent.
+func (s *Service) PostCallbackRedirect(providerID string, body, query CallbackParams) *socialsvc.Redirect {
+	// Step 1: query values win over body values
+	merged := body
+	for _, kv := range []struct {
+		dst *string
+		v   string
+	}{{&merged.Code, query.Code}, {&merged.Error, query.Error}, {&merged.ErrorDescription, query.ErrorDescription}, {&merged.State, query.State}, {&merged.Iss, query.Iss}} {
+		if kv.v != "" {
+			*kv.dst = kv.v
+		}
+	}
+	// Step 2: re-encode as the GET callback's query string
+	vals := url.Values{}
+	for _, kv := range [][2]string{{"code", merged.Code}, {"error", merged.Error}, {"error_description", merged.ErrorDescription}, {"state", merged.State}, {"iss", merged.Iss}} {
+		if kv[1] != "" {
+			vals.Set(kv[0], kv[1])
+		}
+	}
+	return &socialsvc.Redirect{Location: s.callbackURI(url.PathEscape(providerID)) + "?" + vals.Encode()}
+}
+
 // Callback is better-auth's oAuth2Callback. Every outcome is a redirect except the configuration errors
 // (unknown provider), which better-auth throws as 400 JSON errors.
 func (s *Service) Callback(ctx context.Context, providerID string, q CallbackParams) (*socialsvc.Redirect, error) {
@@ -293,7 +316,8 @@ func (s *Service) Callback(ctx context.Context, providerID string, q CallbackPar
 
 	// Step 8: link flow (/oauth2/link)
 	if state.Link != nil {
-		return s.callbackLink(ctx, cfg.ProviderID, state, info, tokens, fail, cookies), nil
+		// one policy for both plugins: LinkingEnabled, trusted provider / verified email, email match
+		return s.oauth.CallbackLink(ctx, cfg.ProviderID, state, info, tokens, fail, cookies), nil
 	}
 
 	// Step 9: sign in, implicit link or sign up
@@ -382,38 +406,4 @@ func (s *Service) userInfo(ctx context.Context, p *gproviders.Provider, tokens s
 		}
 	}
 	return info, ""
-}
-
-// callbackLink is the link branch of better-auth's oAuth2Callback.
-func (s *Service) callbackLink(ctx context.Context, providerID string, state *socialsvc.StateData, info socialproviders.UserInfo, tokens *socialproviders.OAuth2Tokens, fail func(string, ...string) *socialsvc.Redirect, cookies []http.Cookie) *socialsvc.Redirect {
-	// Step 1: the provider email must match the user's unless allowDifferentEmails
-	if !s.cfg.AccountLinking.AllowDifferentEmails && !strings.EqualFold(state.Link.Email, info.Email) {
-		return fail("email_doesn't_match")
-	}
-	// Step 2: an existing account: the same user refreshes its tokens, another user is refused
-	data := socialsvc.AccountFromTokens(providerID, info.ID, tokens)
-	existing, err := pluginkit.AcceptNotFound(s.kit.Repos.FindAccountByProviderID(ctx, models.Providers(providerID), info.ID))
-	if err != nil {
-		return fail("unable_to_link_account")
-	}
-	if existing != nil {
-		if existing.UserID != state.Link.UserID {
-			return fail("account_already_linked_to_different_user")
-		}
-		if update, err := s.oauth.TokenUpdate(data); err == nil && len(update) > 0 {
-			_, _ = s.kit.Repos.UpdateAccount(ctx, existing.ID, update)
-		}
-	} else {
-		// Step 3: a new account for the linking user
-		acc, err := s.oauth.NewAccount(state.Link.UserID, data)
-		if err == nil {
-			_, err = s.kit.Repos.CreateAccount(ctx, acc)
-		}
-		if err != nil {
-			return fail("unable_to_link_account")
-		}
-	}
-	// Step 4: optional profile sync (accountLinking.updateUserInfoOnLink), then back to the app
-	s.oauth.ApplyUpdateUserInfoOnLink(ctx, state.Link.UserID, info)
-	return &socialsvc.Redirect{Location: state.CallbackURL, Cookies: cookies}
 }

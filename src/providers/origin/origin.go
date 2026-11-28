@@ -70,7 +70,7 @@ func (c *Checker) matchesCached(raw, pattern string, allowRelative bool) bool {
 			if target == "" {
 				target = raw
 			}
-			return re.MatchString(target)
+			return wildcardSchemeOK(pattern, target) && re.MatchString(target)
 		}
 		host := hostOf(raw)
 		return host != "" && re.MatchString(host)
@@ -103,7 +103,7 @@ func Matches(raw, pattern string, allowRelative bool) bool {
 			if target == "" {
 				target = raw
 			}
-			return re.MatchString(target)
+			return wildcardSchemeOK(pattern, target) && re.MatchString(target)
 		}
 		host := hostOf(raw)
 		return host != "" && re.MatchString(host)
@@ -117,6 +117,21 @@ func Matches(raw, pattern string, allowRelative bool) bool {
 	}
 	// custom schemes (e.g. exp://, myapp://) match by prefix
 	return strings.HasPrefix(raw, pattern)
+}
+
+// wildcardSchemeOK limits a pattern whose scheme is itself a wildcard ("*://host") to http and https targets,
+// so "javascript://host/%0aalert(1)", "data:" or "file:" URLs never match a host pattern.
+func wildcardSchemeOK(pattern, target string) bool {
+	i := strings.Index(pattern, "://")
+	if i < 0 || !strings.ContainsAny(pattern[:i], "*?") {
+		return true
+	}
+	u, err := url.Parse(target)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	return scheme == "http" || scheme == "https"
 }
 
 func originOf(raw string) string {
