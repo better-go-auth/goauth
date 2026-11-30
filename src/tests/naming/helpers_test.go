@@ -4,12 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"sort"
-	"strings"
 	"testing"
 	"time"
 
@@ -25,31 +22,35 @@ import (
 	pkconfig "github.com/better-go-auth/goauth/src/plugins/passkey/config"
 	twofactor "github.com/better-go-auth/goauth/src/plugins/two-factor"
 	tfconfig "github.com/better-go-auth/goauth/src/plugins/two-factor/config"
+	"github.com/better-go-auth/goauth/src/tests/helpers"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
-	"github.com/google/uuid"
-	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 	"gorm.io/gorm/schema"
 )
 
 const testSecret = "0123456789abcdef0123456789abcdef"
 
-// openSQLite opens a private in-memory SQLite database; hostNamer is the host's NamingStrategy (nil = default).
-func openSQLite(t *testing.T, hostNamer schema.Namer) *gorm.DB {
+// dialect is one database engine the naming tests run on.
+type dialect = helpers.DatabaseType
+
+// forEachDialect runs fn once per engine (sqlite, postgres, mysql) as subtests. PostgreSQL and MySQL come from
+// shared testcontainers (or TEST_POSTGRES_URL / TEST_MYSQL_URL) and are skipped under -short or without Docker.
+func forEachDialect(t *testing.T, fn func(t *testing.T, d dialect)) {
 	t.Helper()
-	cfg := &gorm.Config{Logger: logger.Discard}
+	for _, d := range helpers.AllDatabaseTypes {
+		t.Run(string(d), func(t *testing.T) { fn(t, d) })
+	}
+}
+
+// openDB opens a private database of the engine; hostNamer is the host's NamingStrategy (nil = default).
+func openDB(t *testing.T, d dialect, hostNamer schema.Namer) *gorm.DB {
+	t.Helper()
+	cfg := &gorm.Config{}
 	if hostNamer != nil {
 		cfg.NamingStrategy = hostNamer
 	}
-	db, err := gorm.Open(sqlite.Open(fmt.Sprintf("file:nm_%s?mode=memory&cache=shared", uuid.NewString())), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sqlDB, _ := db.DB()
-	t.Cleanup(func() { _ = sqlDB.Close() })
-	return db
+	return helpers.OpenIsolatedDB(t, d, cfg)
 }
 
 // newPlugins builds the table-owning plugins: org, jwt, two-factor and passkey.
@@ -156,63 +157,6 @@ func (e *env) signUpSignInSession(t *testing.T, email string) (userID string, co
 		t.Fatalf("get-session body: %s (%v)", rec.Body.String(), err)
 	}
 	return out.User.ID, cookies
-}
-
-// dumpSchema renders every table of a SQLite database (columns, indexes, foreign keys) as sorted text.
-func dumpSchema(db *gorm.DB) string {
-	var sb strings.Builder
-	var tables []string
-	db.Raw("select name from sqlite_master where type='table' and name not like 'sqlite_%'").Scan(&tables)
-	sort.Strings(tables)
-	for _, tb := range tables {
-		var cols []struct {
-			Name, Type string
-			Notnull    int
-		}
-		db.Raw(fmt.Sprintf("select name, type, `notnull` from pragma_table_info('%s')", tb)).Scan(&cols)
-		var names []string
-		for _, c := range cols {
-			names = append(names, fmt.Sprintf("%s %s nn=%d", c.Name, strings.ToLower(c.Type), c.Notnull))
-		}
-		sort.Strings(names)
-		fmt.Fprintf(&sb, "T %s\n", tb)
-		for _, n := range names {
-			fmt.Fprintf(&sb, "  C %s\n", n)
-		}
-		var idx []struct {
-			Name   string
-			Unique int
-		}
-		db.Raw(fmt.Sprintf("select name, `unique` from pragma_index_list('%s')", tb)).Scan(&idx)
-		var lines []string
-		for _, i := range idx {
-			var ic []string
-			db.Raw(fmt.Sprintf("select name from pragma_index_info('%s') order by seqno", i.Name)).Scan(&ic)
-			lines = append(lines, fmt.Sprintf("%s u=%d (%s)", i.Name, i.Unique, strings.Join(ic, ",")))
-		}
-		sort.Strings(lines)
-		for _, l := range lines {
-			fmt.Fprintf(&sb, "  I %s\n", l)
-		}
-		var fks []struct{ Table, From, To string }
-		db.Raw(fmt.Sprintf("select `table`, `from`, `to` from pragma_foreign_key_list('%s')", tb)).Scan(&fks)
-		var fl []string
-		for _, f := range fks {
-			fl = append(fl, fmt.Sprintf("%s.%s->%s.%s", tb, f.From, f.Table, f.To))
-		}
-		sort.Strings(fl)
-		for _, l := range fl {
-			fmt.Fprintf(&sb, "  F %s\n", l)
-		}
-	}
-	return sb.String()
-}
-
-// tableNames lists the user tables of a SQLite database.
-func tableNames(db *gorm.DB) []string {
-	var tables []string
-	db.Raw("select name from sqlite_master where type='table' and name not like 'sqlite_%' order by name").Scan(&tables)
-	return tables
 }
 
 // mustAPI returns a throwaway huma API.
