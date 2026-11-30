@@ -18,8 +18,10 @@ type Passkey struct {
 	// PublicKey is the standard base64 encoding of the COSE credential public key (as @simplewebauthn stores it).
 	PublicKey string `gorm:"type:text;not null" json:"publicKey"`
 	UserID    string `gorm:"not null;index;size:255" json:"userId"`
-	// CredentialID is the base64url (unpadded) credential ID.
-	CredentialID string `gorm:"not null;index;size:1024;uniqueIndex:idx_passkey_credential_id_unique" json:"credentialID"`
+	// CredentialID is the base64url (unpadded) credential ID. The size is 768 characters (576 raw bytes, far
+	// above the credential IDs authenticators issue) because MySQL limits an index key to 3072 bytes and
+	// utf8mb4 reserves 4 bytes per character: a longer column cannot be indexed there.
+	CredentialID string `gorm:"not null;index;size:768;uniqueIndex:idx_passkey_credential_id_unique" json:"credentialID"`
 	Counter      int64  `gorm:"not null;default:0" json:"counter"`
 	// DeviceType is "singleDevice" or "multiDevice".
 	DeviceType string `gorm:"not null;size:32" json:"deviceType"`
