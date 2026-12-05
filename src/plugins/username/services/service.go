@@ -338,7 +338,7 @@ func (s *Service) SignIn(ctx context.Context, in SignInInput) (*SignInResult, er
 	}
 	// Step 6: create the session (rememberMe=false → 1-day session without Max-Age)
 	dontRemember := in.RememberMe != nil && !*in.RememberMe
-	sw, err := s.kit.CreateSession(ctx, user, dontRemember)
+	sw, err := s.kit.CreateCredentialSession(ctx, user, dontRemember)
 	if err != nil {
 		return nil, err
 	}

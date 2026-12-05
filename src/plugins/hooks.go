@@ -216,6 +216,10 @@ type HookRegistry interface {
 	OnActiveOrgChanged(fn func(ctx context.Context, userID, newOrgID string) error)
 	// OnAfterSignIn registers a sign-in interceptor (e.g. the two-factor challenge).
 	OnAfterSignIn(fn SignInInterceptor)
+	// OnSignInComplete registers a handler that runs once a credential sign-in is complete: every
+	// interceptor let it through (no two-factor challenge replaced the response). A returned error fails the
+	// sign-in. The session manager uses it to apply SingleSession only to fully signed-in sessions.
+	OnSignInComplete(fn func(ctx context.Context, ev SignInEvent) error)
 	// OnUserInput registers a hook for user fields sent to /sign-up/email and /update-user (e.g. username).
 	OnUserInput(fn UserInputHook)
 	// OnNewSession registers a hook that runs when a response hands out a session created on that request
@@ -272,6 +276,7 @@ type DefaultHookRegistry struct {
 	sessionRevoked      []func(ctx context.Context, session *models.Session) error
 	activeOrgChanged    []func(ctx context.Context, userID, newOrgID string) error
 	afterSignIn         []SignInInterceptor
+	signInComplete      []func(ctx context.Context, ev SignInEvent) error
 	userInput           []UserInputHook
 	newSession          []NewSessionHook
 	response            []ResponseHook
@@ -528,22 +533,44 @@ func (h *DefaultHookRegistry) OnAfterSignIn(fn SignInInterceptor) {
 	h.afterSignIn = append(h.afterSignIn, fn)
 }
 
+func (h *DefaultHookRegistry) OnSignInComplete(fn func(ctx context.Context, ev SignInEvent) error) {
+	if fn == nil {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.signInComplete = append(h.signInComplete, fn)
+}
+
 func (h *DefaultHookRegistry) TriggerAfterSignIn(ctx context.Context, ev SignInEvent) (*SignInChallenge, error) {
 	// Step 1: copy the interceptors so they can run without holding the lock
 	h.mu.RLock()
 	fns := append([]SignInInterceptor(nil), h.afterSignIn...)
+	done := append([]func(ctx context.Context, ev SignInEvent) error(nil), h.signInComplete...)
 	h.mu.RUnlock()
-	// Step 2: run them in registration order; the first challenge replaces the response
+	// Step 2: run them in registration order; the first challenge stops the chain
+	var challenge *SignInChallenge
 	for _, fn := range fns {
 		ch, err := fn(ctx, ev)
 		if err != nil {
 			return nil, err
 		}
 		if ch != nil {
-			return ch, nil
+			challenge = ch
+			break
 		}
 	}
-	return nil, nil
+	// Step 3: a challenge that replaces the response (two-factor) means the sign-in is not complete yet;
+	// otherwise (no challenge, or only extra cookies such as a trusted device) it is
+	if challenge.Replaces() {
+		return challenge, nil
+	}
+	for _, fn := range done {
+		if err := fn(ctx, ev); err != nil {
+			return nil, err
+		}
+	}
+	return challenge, nil
 }
 
 func (h *DefaultHookRegistry) OnUserInput(fn UserInputHook) {

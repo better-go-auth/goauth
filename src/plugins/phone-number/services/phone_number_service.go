@@ -233,7 +233,7 @@ func (s *PhoneNumberService) SignIn(ctx context.Context, phoneNumber, password s
 	}
 	// Step 6: create the session (rememberMe=false → session cookie without Max-Age)
 	dontRemember := rememberMe != nil && !*rememberMe
-	sw, err := s.kit.CreateSession(ctx, user, dontRemember)
+	sw, err := s.kit.CreateCredentialSession(ctx, user, dontRemember)
 	if err != nil {
 		if ae := autherr.AsAuthError(err); ae != nil && ae.Code == autherr.ErrFailedToCreateSession.Code {
 			return nil, autherr.ErrFailedToCreateSession.WithStatus(http.StatusUnauthorized)

@@ -219,7 +219,9 @@ func (s *Service) SignInEmail(ctx context.Context, in dtos.SignInEmailInput, met
 
 	// rememberMe=false (explicitly) gives a 1-day session that is never extended
 	dontRemember := in.RememberMe != nil && !*in.RememberMe
-	sw, err := s.sessionMgr.Create(ctx, user, meta, sessionsvc.CreateOptions{DontRemember: dontRemember})
+	// SingleSession is deferred: the caller runs the AfterSignIn interceptors (a two-factor challenge may
+	// still replace this sign-in) and the session manager revokes the user's other sessions only once they pass
+	sw, err := s.sessionMgr.Create(ctx, user, meta, sessionsvc.CreateOptions{DontRemember: dontRemember, DeferSingleSession: true})
 	if err != nil {
 		// a BeforeSessionCreate hook may reject the session with its own code (e.g. the admin plugin's BANNED_USER)
 		if ae := autherr.AsAuthError(err); ae != nil {

@@ -266,7 +266,17 @@ func (k *Kit) ReadSignedCookie(ctx context.Context, base string) (string, bool) 
 // CreateSession starts a session for user. Errors from BeforeSessionCreate hooks (e.g. BANNED_USER) are
 // returned unchanged; anything else becomes FAILED_TO_CREATE_SESSION.
 func (k *Kit) CreateSession(ctx context.Context, user *models.User, dontRemember bool) (*dtos.SessionWithUser, error) {
-	sw, err := k.Sessions.Create(ctx, user, k.Meta(ctx), sessionsvc.CreateOptions{DontRemember: dontRemember})
+	return k.createSession(ctx, user, sessionsvc.CreateOptions{DontRemember: dontRemember})
+}
+
+// CreateCredentialSession is CreateSession for a credential sign-in (username, phone number) whose caller then
+// runs SignInChallenge: SingleSession is deferred until no two-factor challenge replaces the sign-in.
+func (k *Kit) CreateCredentialSession(ctx context.Context, user *models.User, dontRemember bool) (*dtos.SessionWithUser, error) {
+	return k.createSession(ctx, user, sessionsvc.CreateOptions{DontRemember: dontRemember, DeferSingleSession: true})
+}
+
+func (k *Kit) createSession(ctx context.Context, user *models.User, opts sessionsvc.CreateOptions) (*dtos.SessionWithUser, error) {
+	sw, err := k.Sessions.Create(ctx, user, k.Meta(ctx), opts)
 	if err != nil {
 		if ae := autherr.AsAuthError(err); ae != nil {
 			return nil, ae

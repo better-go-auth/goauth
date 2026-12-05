@@ -78,6 +78,8 @@ func NewManager(conf config.Session, users repo_interfaces.IUserRepo, sessions r
 		hooks.OnUserBanned(func(ctx context.Context, userID string, reason *string) error {
 			return mgr.DeleteUserSessions(ctx, userID)
 		})
+		// a credential sign-in that deferred SingleSession applies it once the sign-in is complete
+		hooks.OnSignInComplete(mgr.completeSignIn)
 	}
 	return mgr
 }
@@ -152,8 +154,10 @@ func (mgr *Manager) Create(ctx context.Context, user *models.User, meta Meta, op
 		mgr.trackActive(ctx, user.ID, tok, s.ExpiresAt)
 	}
 
-	// 9. Session.GoAuth.SingleSession: the new session replaces every other session of the user
-	if mgr.conf.GoAuth.SingleSession && opt.ImpersonatedBy == nil {
+	// 9. Session.GoAuth.SingleSession: the new session replaces every other session of the user (a credential
+	//    sign-in that may still face a two-factor challenge defers this to completeSignIn, so a password-only
+	//    attacker cannot sign the real user out)
+	if mgr.conf.GoAuth.SingleSession && opt.ImpersonatedBy == nil && !(opt.DeferSingleSession && mgr.hooks != nil) {
 		if err := mgr.revokeOthers(ctx, user.ID, tok); err != nil {
 			// the policy could not be applied: do not leave two live sessions behind
 			_ = mgr.Delete(ctx, tok)
@@ -166,6 +170,25 @@ func (mgr *Manager) Create(ctx context.Context, user *models.User, meta Meta, op
 
 	// 11. return the created session
 	return swu, nil
+}
+
+// completeSignIn is the OnSignInComplete handler: a credential sign-in finished without a replacing
+// challenge, so with SingleSession the user's other sessions are revoked now.
+func (mgr *Manager) completeSignIn(ctx context.Context, ev plugins.SignInEvent) error {
+	// Step 1: nothing to do without the policy or without a session
+	if !mgr.conf.GoAuth.SingleSession || ev.Session == nil {
+		return nil
+	}
+	// Step 2: impersonation sessions are exempt (they never sign in with credentials, kept for safety)
+	if ev.Session.Session.ImpersonatedBy != nil {
+		return nil
+	}
+	// Step 3: revoke the others; when that fails do not leave two live sessions behind
+	if err := mgr.revokeOthers(ctx, ev.Session.User.ID, ev.Session.Session.Token); err != nil {
+		_ = mgr.Delete(ctx, ev.Session.Session.Token)
+		return err
+	}
+	return nil
 }
 
 // revokeOthers revokes every session of userID except keepToken (SingleSession). Each revoked session goes

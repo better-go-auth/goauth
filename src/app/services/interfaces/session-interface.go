@@ -30,6 +30,10 @@ type SessionCreateOptions struct {
 	// ActiveTeamID is the active team of the new session (carried over when a session is replaced).
 	ActiveTeamID *string
 	DeviceToken  string
+	// DeferSingleSession postpones Session.GoAuth.SingleSession for a credential sign-in whose
+	// AfterSignIn interceptors (two-factor) have not run yet: the other sessions are revoked by the
+	// OnSignInComplete hook once the sign-in is complete. Ignored when the manager has no hook registry.
+	DeferSingleSession bool
 }
 
 // ISessionService defines normal Better-Auth session operations (implemented by session.Manager).
