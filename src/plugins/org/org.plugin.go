@@ -155,6 +155,8 @@ func (p *OrgPlugin) Init(ictx *plugin.InitContext) error {
 
 	if ictx != nil {
 		p.authConfig = ictx.Config
+		// the service reads GoAuth.SendEmailAsync (and BaseURL for the legacy invitation link) from it
+		svc.Cfg = ictx.Config
 		p.authenticator = ictx.Authenticator
 		p.cookieMgr = ictx.CookieManager
 		if p.cookieMgr == nil {

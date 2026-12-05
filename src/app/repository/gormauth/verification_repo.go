@@ -156,6 +156,23 @@ func (r *VerificationRepo) UpdateVerificationValue(ctx context.Context, id, oldV
 	return res.RowsAffected == 1, nil
 }
 
+func (r *VerificationRepo) CreateVerificationIfAbsent(ctx context.Context, verification *models.Verification) (bool, error) {
+	// Step 1: generate an ID if not provided and store timestamps in UTC
+	if verification.ID == "" {
+		verification.ID = r.newID()
+	}
+	verification.EnsureUTC()
+	// Step 2: ON CONFLICT DO NOTHING (ON DUPLICATE KEY on MySQL): a row with the same ID wins
+	res := gormutil.GetDB(ctx, r.db).WithContext(ctx).
+		Clauses(clause.OnConflict{DoNothing: true}).
+		Create(verification)
+	if res.Error != nil {
+		return false, fmt.Errorf("gorm/verification: create if absent: %w", res.Error)
+	}
+	// Step 3: no row inserted → someone else created it first
+	return res.RowsAffected == 1, nil
+}
+
 func (r *VerificationRepo) DeleteVerificationIfValue(ctx context.Context, id, value string) (bool, error) {
 	if id == "" {
 		return false, nil

@@ -26,6 +26,7 @@ import (
 	"github.com/better-go-auth/goauth/src/plugins/org/models"
 	orgerrors "github.com/better-go-auth/goauth/src/plugins/org/org-errors"
 	orgrepo "github.com/better-go-auth/goauth/src/plugins/org/repository"
+	"github.com/better-go-auth/goauth/src/providers/bgtask"
 	sec_storage "github.com/better-go-auth/goauth/src/providers/sec-storage"
 )
 
@@ -59,6 +60,33 @@ type OrgService struct {
 	// SecondaryStorage and L1 in-memory cache for dynamic role definitions (Phase 6)
 	secStorage sec_storage.SecondaryStorage
 	l1Roles    sync.Map // key: orgID (string), val: *l1RoleCacheItem
+
+	// mail runs invitation sends in the background (GoAuth.SendEmailAsync, default on); built on first use
+	// because Cfg is set after New
+	mailOnce sync.Once
+	mail     *bgtask.Runner
+}
+
+// deliver runs an invitation send inline (GoAuth.SendEmailAsync = config.SyncEmail()) or from the bounded
+// background runner with a context detached from the request. Failures are logged either way: the
+// invitation row is already created, so a failed send never fails InviteMember (resend covers it).
+func (s *OrgService) deliver(ctx context.Context, name string, send func(ctx context.Context) error) {
+	// Step 1: synchronous mode runs the sender in the request
+	if !s.Cfg.GoAuth.EmailSendAsync() {
+		if err := send(ctx); err != nil {
+			slog.Error("goauth: org invitation send failed", "task", name, "error", err)
+		}
+		return
+	}
+	// Step 2: background mode (the runner detaches ctx from the request and logs errors)
+	s.mailOnce.Do(func() { s.mail = bgtask.New(0, s.Cfg.GoAuth.SendEmailTimeout) })
+	s.mail.Go(ctx, name, send)
+}
+
+// WaitForEmails blocks until every background invitation send started so far has finished (tests, shutdown).
+func (s *OrgService) WaitForEmails() {
+	s.mailOnce.Do(func() { s.mail = bgtask.New(0, s.Cfg.GoAuth.SendEmailTimeout) })
+	s.mail.Wait()
 }
 
 var _ IOrgService = (*OrgService)(nil)

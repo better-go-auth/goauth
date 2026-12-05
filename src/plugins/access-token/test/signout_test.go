@@ -103,6 +103,16 @@ func newHTTPEnv(t *testing.T, autoRegister bool) *httpEnv {
 		out.Body.UserID = s.Session.UserID
 		return out, nil
 	})
+	// Step 3b: a route that reports the Cookie header the handler chain sees after the plugin's middleware ran
+	huma.Register(api, huma.Operation{
+		OperationID: "Test_SeenCookie",
+		Method:      http.MethodGet,
+		Path:        "/api/test/seen-cookie",
+		Middlewares: huma.Middlewares{at.AuthMiddleware(), func(ctx huma.Context, next func(huma.Context)) {
+			ctx.SetHeader("X-Seen-Cookie", ctx.Header("Cookie"))
+			next(ctx)
+		}},
+	}, func(context.Context, *struct{}) (*struct{}, error) { return &struct{}{}, nil })
 	ts := httptest.NewServer(mux)
 	t.Cleanup(ts.Close)
 	return &httpEnv{t: t, url: ts.URL, db: db}

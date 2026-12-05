@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -453,7 +455,13 @@ func (s *Service) sendVerificationOnSignUp(ctx context.Context, user *models.Use
 		callbackURL = "/"
 	}
 	link := s.kit.BaseURL() + "/verify-email?token=" + tok + "&callbackURL=" + encodeURIComponent(callbackURL)
-	_ = ev.SendVerificationEmail(config.EmailVerificationData{User: *user, URL: link, Token: tok}, s.kit.Request(ctx))
+	// Step 3: send inline or in the background (GoAuth.SendEmailAsync); the user is already created, so a failure is only logged
+	data := config.EmailVerificationData{User: *user, URL: link, Token: tok}
+	if err := s.kit.Deliver(ctx, "social-verification", s.kit.Request(ctx), func(_ context.Context, r *http.Request) error {
+		return ev.SendVerificationEmail(data, r)
+	}); err != nil {
+		slog.Error("social: failed to send sign-up verification email", "error", err)
+	}
 }
 
 // encodeURIComponent mirrors JavaScript's encodeURIComponent.

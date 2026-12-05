@@ -162,7 +162,7 @@ func (p *Plugin) Middleware(authCfg config.AuthConfig) func(ctx huma.Context, ne
 			if r, _ := safeHumagoUnwrap(ctx); r != nil {
 				// a valid bearer replaces any session cookie the request already carries (expired, revoked or
 				// another user's), so a stale cookie cannot turn a valid Authorization header into a 401
-				r.Header.Set("Cookie", replaceSessionCookie(r.Header.Get("Cookie"), wrapped.dropCookies, bearerCookieValue(cookieName, signedCookieVal)))
+				r.Header.Set("Cookie", cookies.ReplaceInHeader(r.Header.Get("Cookie"), wrapped.dropCookies, bearerCookieValue(cookieName, signedCookieVal)))
 			}
 		}
 
@@ -229,32 +229,6 @@ type bearerContextWrapper struct {
 	setAuthToken   string
 }
 
-// replaceSessionCookie returns the Cookie header with every cookie named in drop removed and injected added.
-func replaceSessionCookie(existing string, drop []string, injected string) string {
-	kept := make([]string, 0, 4)
-	for _, part := range strings.Split(existing, ";") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		name := part
-		if i := strings.Index(part, "="); i >= 0 {
-			name = part[:i]
-		}
-		dropped := false
-		for _, d := range drop {
-			if d != "" && strings.TrimSpace(name) == d {
-				dropped = true
-				break
-			}
-		}
-		if !dropped {
-			kept = append(kept, part)
-		}
-	}
-	return strings.Join(append(kept, injected), "; ")
-}
-
 var _ huma.Context = (*bearerContextWrapper)(nil)
 
 func bearerCookieValue(cookieName, signedCookieVal string) string {
@@ -289,7 +263,7 @@ func (w *bearerContextWrapper) BodyWriter() io.Writer             { return w.inn
 func (w *bearerContextWrapper) Header(name string) string {
 	if strings.EqualFold(name, "Cookie") && w.injectedCookie != "" {
 		// the bearer's session replaces whatever session cookie the request carried
-		return replaceSessionCookie(w.inner.Header(name), w.dropCookies, w.injectedCookie)
+		return cookies.ReplaceInHeader(w.inner.Header(name), w.dropCookies, w.injectedCookie)
 	}
 	return w.inner.Header(name)
 }
@@ -299,7 +273,7 @@ func (w *bearerContextWrapper) EachHeader(cb func(name, value string)) {
 	w.inner.EachHeader(func(name, value string) {
 		if strings.EqualFold(name, "Cookie") && w.injectedCookie != "" {
 			calledCookie = true
-			value = replaceSessionCookie(value, w.dropCookies, w.injectedCookie)
+			value = cookies.ReplaceInHeader(value, w.dropCookies, w.injectedCookie)
 		}
 		cb(name, value)
 	})

@@ -654,6 +654,19 @@ func (r *Repos) UpdateVerificationValue(_ context.Context, id, oldValue, newValu
 	return true, nil
 }
 
+func (r *Repos) CreateVerificationIfAbsent(_ context.Context, v *models.Verification) (bool, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// insert-if-absent by ID under the write lock (like the primary key of the SQL repository)
+	if _, ok := r.verifications[v.ID]; ok {
+		return false, nil
+	}
+	stamp(&v.Base)
+	c := *v
+	r.verifications[c.ID] = &c
+	return true, nil
+}
+
 func (r *Repos) DeleteVerificationIfValue(_ context.Context, id, value string) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

@@ -228,13 +228,20 @@ func (s *Service) PostCallbackRedirect(providerID string, body, query CallbackPa
 func (s *Service) Callback(ctx context.Context, providerID string, q CallbackParams) (*socialsvc.Redirect, error) {
 	defaultErrorURL := s.oauth.DefaultErrorURL()
 
-	// Step 1: provider error or missing code: straight to the default error URL (the state is not read)
+	// Step 1: provider error or missing code: straight to the default error URL. A state that came with the
+	// request is still read and consumed (the same checks and one-time delete as a normal callback), so the
+	// state row of an abandoned flow is not left behind until it expires; a state that does not check out
+	// (unknown, no matching browser cookie) is left alone and only the error redirect happens.
 	if q.Error != "" || q.Code == "" {
 		code := q.Error
 		if code == "" {
 			code = "oAuth_code_missing"
 		}
-		return socialsvc.ErrorRedirect(defaultErrorURL, code, q.ErrorDescription, nil), nil
+		var cookies []http.Cookie
+		if q.State != "" {
+			_, cookies, _ = s.oauth.ParseState(ctx, q.State)
+		}
+		return socialsvc.ErrorRedirect(defaultErrorURL, code, q.ErrorDescription, cookies), nil
 	}
 
 	// Step 2: the provider config

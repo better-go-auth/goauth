@@ -24,6 +24,7 @@ import (
 	accesstokenconfig "github.com/better-go-auth/goauth/src/plugins/access-token/config"
 	"github.com/better-go-auth/goauth/src/plugins/access-token/services"
 	"github.com/better-go-auth/goauth/src/providers/authcrypto"
+	"github.com/better-go-auth/goauth/src/providers/cookies"
 	sec_storage "github.com/better-go-auth/goauth/src/providers/sec-storage"
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -208,6 +209,8 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 	p.IAuthSvc = coreAuthSvc
 	// initialize the legacy services
 	p.vSvc = services.NewVerificationService(repos, vConf)
+	// code sends run in the background unless GoAuth.SendEmailAsync = config.SyncEmail()
+	p.vSvc.EnableBackgroundSend(ictx.Config.GoAuth)
 	p.sessionSvc = services.NewSessionService(sConf, repos, sessMgr, secStorage, ictx.Hooks)
 	p.sessionSvc.Secret = ictx.Config.Secret
 	p.authSvc = services.NewAuthService(&sConf, coreAuthSvc, p.vSvc, p.sessionSvc, repos, txMgr, p.passwords, ictx.Hooks)
@@ -381,67 +384,14 @@ func appendExposedHeader(current, toAdd string) string {
 	return current + ", " + toAdd
 }
 
-func injectCookieHeader(r *http.Request, cookieName, signedCookieVal string) {
+// injectCookieHeader makes the request carry cookieName=signedCookieVal as its session cookie. Like the bearer
+// plugin it REPLACES any session cookie (and stale cookie-cache payload, named in drop) the request already
+// has, so a stale or foreign cookie cannot outvote a valid access token.
+func injectCookieHeader(r *http.Request, cookieName, signedCookieVal string, drop ...string) {
 	if cookieName == "" || signedCookieVal == "" {
 		return
 	}
-	cookieStr := (&http.Cookie{Name: cookieName, Value: signedCookieVal, Path: "/"}).String()
-	// cookieStr is "name=value; Path=/"; we only need "name=value" for request header
-	if idx := len(cookieName) + 1 + len(signedCookieVal); idx < len(cookieStr) {
-		cookieStr = cookieName + "=" + signedCookieVal
-	}
-	existingCookie := r.Header.Get("Cookie")
-	if existingCookie == "" {
-		r.Header.Set("Cookie", cookieStr)
-	} else if !containsCookie(existingCookie, cookieName) {
-		r.Header.Set("Cookie", existingCookie+"; "+cookieStr)
-	}
-}
-
-func containsCookie(header, name string) bool {
-	// minimal check; full parse not needed on hot path
-	for _, part := range splitCookieHeader(header) {
-		if part == name || len(part) > len(name) && part[:len(name)+1] == name+"=" {
-			return true
-		}
-		// fallback: substring search for "name="
-		_ = part
-	}
-	// Use substring as fallback (covers compact headers)
-	return containsSubstr(header, name+"=")
-}
-
-func containsSubstr(s, sub string) bool { return len(s) >= len(sub) && indexOf(s, sub) >= 0 }
-func indexOf(s, sub string) int {
-	for i := 0; i <= len(s)-len(sub); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
-}
-
-func splitCookieHeader(h string) []string {
-	parts := []string{}
-	start := 0
-	for i := 0; i < len(h); i++ {
-		if h[i] == ';' {
-			parts = append(parts, trimSpace(h[start:i]))
-			start = i + 1
-		}
-	}
-	parts = append(parts, trimSpace(h[start:]))
-	return parts
-}
-
-func trimSpace(s string) string {
-	for len(s) > 0 && (s[0] == ' ' || s[0] == '	') {
-		s = s[1:]
-	}
-	for len(s) > 0 && (s[len(s)-1] == ' ' || s[len(s)-1] == '	') {
-		s = s[:len(s)-1]
-	}
-	return s
+	r.Header.Set("Cookie", cookies.ReplaceInHeader(r.Header.Get("Cookie"), append([]string{cookieName}, drop...), cookieName+"="+signedCookieVal))
 }
 
 // Migrator returns nil because access-token plugin uses core tables.

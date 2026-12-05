@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,14 +140,14 @@ func TestOrgHandlers_ConfigLimitsAndRestrictions(t *testing.T) {
 func TestOrgHandlers_EmailVerificationAndReInvite(t *testing.T) {
 	// Step 1: Configure RequireEmailVerificationOnInvitation=true and CancelPendingInvitationsOnReInvite=true
 	reinviteTrue := true
-	var sentEmail bool
+	var sentEmail atomic.Bool
 	env, _ := setupTeamsEnv(t, orgconfig.OrgConfig{
 		RequireEmailVerificationOnInvitation: true,
 		CancelPendingInvitationsOnReInvite:   &reinviteTrue,
 		InvitaionConfig: orgconfig.InvitaionConfig{
 			InvitationExpiresIn: 2 * time.Hour,
 			SendInvitationEmail: func(ctx context.Context, input orgconfig.SendInvitationInput) error {
-				sentEmail = true
+				sentEmail.Store(true)
 				return nil
 			},
 		},
@@ -172,7 +173,8 @@ func TestOrgHandlers_EmailVerificationAndReInvite(t *testing.T) {
 		"role":           "member",
 	}, ownerAuth["Authorization"])
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
-	require.True(t, sentEmail)
+	env.OrgService.(interface{ WaitForEmails() }).WaitForEmails()
+	require.True(t, sentEmail.Load())
 
 	rec = doOrgHTTP(t, env.Mux, http.MethodPost, "/api/auth/organization/invite-member", map[string]any{
 		"organizationId": orgResp.ID,
