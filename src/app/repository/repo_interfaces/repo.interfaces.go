@@ -52,6 +52,11 @@ type IVerificationRepo interface {
 	// holds oldValue (compare-and-swap). It reports false when another request changed or deleted the row
 	// first, so attempt counters ("code:attempts") can't be lost by concurrent wrong guesses.
 	UpdateVerificationValue(ctx context.Context, id, oldValue, newValue string) (bool, error)
+	// CreateVerificationIfAbsent inserts verification only when no row has its ID yet (INSERT ... ON CONFLICT
+	// DO NOTHING on the primary key) and reports whether it did. The identifier column is not unique in
+	// better-auth's schema, so callers that need "create once per identifier" give the row a deterministic
+	// ID (e.g. the identifier itself) and then compare-and-swap with UpdateVerificationValue.
+	CreateVerificationIfAbsent(ctx context.Context, verification *models.Verification) (bool, error)
 	// DeleteVerificationIfValue atomically deletes verification id, but only while it still holds value.
 	// It reports false when another request changed or deleted the row first, so a code is used once.
 	DeleteVerificationIfValue(ctx context.Context, id, value string) (bool, error)

@@ -228,23 +228,30 @@ func (s *Service) countFailedAttempt(ctx context.Context, p *pending) {
 			s.revokeChallenge(ctx, p.identifier)
 			return
 		}
-		// Step 2: no counter row (a challenge created by better-auth or an older goauth) → start one at 1
+		// Step 2: no counter row (a challenge created by better-auth or an older goauth) → start one at 1 with an
+		// atomic insert-if-absent (the row id is the identifier, so two first guesses cannot both create it);
+		// the loser re-reads the row and counts with the compare-and-swap below
 		if rec == nil {
 			if allowed <= 1 {
 				s.revokeChallenge(ctx, p.identifier)
 				return
 			}
-			if _, err := s.kit.Repos.UpsertVerificationValue(ctx, &models.Verification{
-				Base:       models.Base{ID: s.kit.NewID()},
+			created, err := s.kit.Repos.CreateVerificationIfAbsent(ctx, &models.Verification{
+				Base:       models.Base{ID: id},
 				Identifier: id,
 				Value:      "1",
 				UserID:     p.user.ID,
 				ExpiresAt:  s.now().Add(s.cfg.TwoFactorCookieMaxAge).UTC(),
-			}); err != nil {
+			})
+			if err != nil {
 				slog.Error("two-factor: store challenge attempts; revoking the challenge", "error", err)
 				s.revokeChallenge(ctx, p.identifier)
+				return
 			}
-			return
+			if created {
+				return
+			}
+			continue
 		}
 		// Step 3: the limit is reached → revoke the pending sign-in
 		n, _ := strconv.Atoi(rec.Value)
@@ -289,12 +296,18 @@ func (s *Service) acceptTOTPStep(ctx context.Context, userID string, step uint64
 		if err != nil {
 			return false, err
 		}
-		// Step 2: no row yet (secret enabled before replay protection existed) → create it
+		// Step 2: no row yet (secret enabled before replay protection existed) → create it with an atomic
+		// insert-if-absent; of two simultaneous first sign-ins only one creates it, the other re-reads it
+		// and is refused as a replay
 		if rec == nil {
-			if err := s.storeTOTPStep(ctx, userID, value); err != nil {
+			created, err := s.kit.Repos.CreateVerificationIfAbsent(ctx, s.totpStepRow(userID, value))
+			if err != nil {
 				return false, err
 			}
-			return true, nil
+			if created {
+				return true, nil
+			}
+			continue
 		}
 		// Step 3: the same or an older step was already used
 		last, perr := strconv.ParseUint(rec.Value, 10, 64)
@@ -313,15 +326,22 @@ func (s *Service) acceptTOTPStep(ctx context.Context, userID string, step uint64
 	return false, nil
 }
 
-// storeTOTPStep (re)writes the replay row of userID.
-func (s *Service) storeTOTPStep(ctx context.Context, userID, value string) error {
-	_, err := s.kit.Repos.UpsertVerificationValue(ctx, &models.Verification{
-		Base:       models.Base{ID: s.kit.NewID()},
-		Identifier: totpStepIdentifier(userID),
+// totpStepRow builds the replay row of userID. Its id is its identifier, so an insert-if-absent
+// (CreateVerificationIfAbsent) can only create one row per user even when two requests race.
+func (s *Service) totpStepRow(userID, value string) *models.Verification {
+	id := totpStepIdentifier(userID)
+	return &models.Verification{
+		Base:       models.Base{ID: id},
+		Identifier: id,
 		Value:      value,
 		UserID:     userID,
 		ExpiresAt:  s.now().Add(totpStepTTL).UTC(),
-	})
+	}
+}
+
+// storeTOTPStep (re)writes the replay row of userID.
+func (s *Service) storeTOTPStep(ctx context.Context, userID, value string) error {
+	_, err := s.kit.Repos.UpsertVerificationValue(ctx, s.totpStepRow(userID, value))
 	return err
 }
 
@@ -384,8 +404,9 @@ func (s *Service) AfterSignIn(ctx context.Context, ev plugins.SignInEvent) (*plu
 		return nil, err
 	}
 	// Step 4b: attempt counter of this challenge (a separate goauth-only row, see countFailedAttempt)
+	// (its id is its identifier, so a concurrent insert-if-absent in countFailedAttempt can't add a second row)
 	_, err = s.kit.Repos.UpsertVerificationValue(ctx, &models.Verification{
-		Base:       models.Base{ID: s.kit.NewID()},
+		Base:       models.Base{ID: challengeAttemptsIdentifier(identifier)},
 		Identifier: challengeAttemptsIdentifier(identifier),
 		Value:      "0",
 		UserID:     userID,

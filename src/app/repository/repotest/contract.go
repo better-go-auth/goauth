@@ -509,6 +509,24 @@ func testVerificationCAS(t *testing.T, r repo_interfaces.IAuthRepos) {
 	ok, err = r.UpdateVerificationValue(ctx, "", "", "x")
 	require.NoError(t, err)
 	require.False(t, ok)
+
+	// Step 6: create-if-absent inserts once per id; concurrent creators produce exactly one row
+	var created int32
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			row := &models.Verification{Base: models.Base{ID: "once-id"}, Identifier: "once", Value: "1", ExpiresAt: time.Now().Add(time.Hour)}
+			if ok, err := r.CreateVerificationIfAbsent(ctx, row); err == nil && ok {
+				atomic.AddInt32(&created, 1)
+			}
+		}()
+	}
+	wg.Wait()
+	require.EqualValues(t, 1, created)
+	got, err = r.FindVerificationValue(ctx, "once")
+	require.NoError(t, err)
+	require.Equal(t, "once-id", got.ID)
 }
 
 // testDeleteUserCascade: DeleteUser is better-auth's hard delete; sessions and accounts go with the user.
