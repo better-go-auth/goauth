@@ -43,18 +43,8 @@ func IsUniqueViolationOn(db *gorm.DB, model any, field string, err error) bool {
 	if !IsUniqueViolation(err) {
 		return false
 	}
-	// Step 1: the column and the unique indexes covering it
-	col := Col(db, model, field).Name
-	names := map[string]bool{strings.ToLower(col): true}
-	stmt := &gorm.Statement{DB: db}
-	if perr := stmt.Parse(model); perr == nil {
-		for _, idx := range stmt.Schema.ParseIndexes() {
-			if idx.Class != "UNIQUE" || len(idx.Fields) != 1 || idx.Fields[0].DBName != col {
-				continue
-			}
-			names[strings.ToLower(idx.Name)] = true
-		}
-	}
+	// Step 1: the column (schema.ParseIndexes mutates the shared schema, so it is not safe to call per request)
+	col := strings.ToLower(Col(db, model, field).Name)
 	// Step 2: pull the constraint / index / column names out of the driver message
 	msg := err.Error()
 	var found []string
@@ -75,9 +65,9 @@ func IsUniqueViolationOn(db *gorm.DB, model any, field string, err error) bool {
 		}
 		found = append(found, key)
 	}
-	// Step 3: a match is the column, a unique index on it, or (default index naming) an index named after it
+	// Step 3: a match is the column itself or an index named after it (GORM's default idx_<table>_<column>)
 	for _, f := range found {
-		if names[f] || strings.HasSuffix(f, "_"+strings.ToLower(col)) {
+		if f == col || strings.HasSuffix(f, "_"+col) {
 			return true
 		}
 	}
