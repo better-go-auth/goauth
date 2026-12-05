@@ -185,7 +185,31 @@ func (mgr *Manager) cache(ctx context.Context, swu *dtos.SessionWithUser) error 
 	if err := mgr.secStore.Set(ctx, swu.Session.Token, string(b), ttl); err != nil {
 		return fmt.Errorf("sessions: cache: %w", err)
 	}
+	// 4. keep the id -> token index in step, with the same TTL, so the session can be found by id
+	//    even when no DB row exists (secondary-storage-only layouts)
+	if swu.Session.ID != "" {
+		if err := mgr.secStore.Set(ctx, idKey(swu.Session.ID), swu.Session.Token, ttl); err != nil {
+			return fmt.Errorf("sessions: cache id index: %w", err)
+		}
+	}
 	return nil
+}
+
+// idKey is the secondary-storage key of the session id -> token index entry.
+func idKey(sessionID string) string { return "session-id-" + sessionID }
+
+// tokenByIDFromStore resolves a session id to its token through the index; "" when unknown. The cached
+// session must still exist and carry that id, so a stale index entry never resolves.
+func (mgr *Manager) tokenByIDFromStore(ctx context.Context, sessionID string) string {
+	v, ok, err := mgr.secStore.Get(ctx, idKey(sessionID))
+	raw, isText := asBytes(v)
+	if err != nil || !ok || !isText || len(raw) == 0 {
+		return ""
+	}
+	if sw, _ := mgr.fromStore(ctx, string(raw)); sw != nil && sw.Session.ID == sessionID {
+		return string(raw)
+	}
+	return ""
 }
 
 // RefreshUser rewrites the user snapshot of every cached session of user (better-auth's refreshUserSessions).

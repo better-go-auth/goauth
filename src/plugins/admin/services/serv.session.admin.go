@@ -45,21 +45,17 @@ func (s *AdminService) RevokeUserSession(ctx context.Context, input admindtos.Ad
 		return autherr.New(autherr.BadRequest, "sessionToken or id is required", http.StatusBadRequest)
 	}
 
-	// Step 2: the session manager revokes by token, so resolve an id to its token first
+	// Step 2: an id is resolved by the session manager in every storage layout (secondary-storage-only
+	//         sessions have no DB row); an unknown id is a not-found error instead of a silent success
 	if s.sessionMgr != nil {
 		if token == "" {
-			sess, err := s.adminRepo.GetSessionByID(ctx, id)
-			if err != nil {
+			if err := s.sessionMgr.DeleteByID(ctx, id); err != nil {
 				if autherr.IsNotFound(err) {
-					// nothing to revoke (better-auth answers success for unknown sessions too)
-					return nil
+					return err
 				}
 				return fmt.Errorf("adminsvc: revoke session: %w", err)
 			}
-			if sess == nil {
-				return nil
-			}
-			token = sess.Token
+			return nil
 		}
 		// Step 3: revoke through the manager (DB row, cache, active index, SessionRevoked hooks)
 		if err := s.sessionMgr.Delete(ctx, token); err != nil {

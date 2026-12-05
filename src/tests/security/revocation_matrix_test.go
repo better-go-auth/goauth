@@ -314,14 +314,6 @@ var revocationActions = []revocationAction{
 	},
 	{
 		name: "admin revoke-user-session by id", othersAlive: true,
-		skip: func(mode helpers.SessionStorageMode) string {
-			if mode == helpers.StorageSecondaryOnly {
-				// the id form is a goauth extension (better-auth takes sessionToken only); with secondary
-				// storage only there is no id -> token index to resolve it through
-				return "revoke by session id needs a session row (goauth-only id form; better-auth uses sessionToken)"
-			}
-			return ""
-		},
 		run: func(t *testing.T, f *revocationFixture) {
 			r := f.admin.Post(t, "/admin/revoke-user-session", map[string]any{"id": f.oldSessionID})
 			expectOK(t, "admin revoke-user-session (id)", r.Status, r.Body)
@@ -388,6 +380,21 @@ func TestRevocationMatrix(t *testing.T) {
 					}
 				})
 			}
+		})
+	}
+}
+
+// TestAdminRevokeSessionByIDUnknown: an id no live session has is a 404 in every layout, never a silent success.
+func TestAdminRevokeSessionByIDUnknown(t *testing.T) {
+	for _, mode := range helpers.AllSessionStorageModes {
+		t.Run(string(mode), func(t *testing.T) {
+			f := newRevocationFixture(t, mode, false)
+			r := f.admin.Post(t, "/admin/revoke-user-session", map[string]any{"id": "no-such-session-id"})
+			if r.Status != 404 {
+				t.Fatalf("unknown session id: status %d, want 404 (%s)", r.Status, r.Body)
+			}
+			// the victim session was not touched
+			f.assertVictimAlive(t)
 		})
 	}
 }

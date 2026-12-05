@@ -39,6 +39,9 @@ type ISessionManager interface {
 	Get(ctx context.Context, tok string) (*authdtos.SessionWithUser, error)
 	Update(ctx context.Context, swu *authdtos.SessionWithUser, data map[string]any) (*authdtos.SessionWithUser, error)
 	Delete(ctx context.Context, tok string) error
+	// DeleteByID revokes the session with the given id in every storage layout; autherr.ErrSessionNotFound
+	// when no live session has that id.
+	DeleteByID(ctx context.Context, sessionID string) error
 	DeleteUserSessions(ctx context.Context, userID string) error
 	// List returns the live sessions of userID (from secondary storage when it is the source of truth).
 	List(ctx context.Context, userID string) ([]authdtos.SessionData, error)

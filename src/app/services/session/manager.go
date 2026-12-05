@@ -8,6 +8,7 @@ import (
 
 	"errors"
 	"fmt"
+	"github.com/better-go-auth/goauth/src/common/autherr"
 	"github.com/better-go-auth/goauth/src/common/logger"
 	"maps"
 	"sync"
@@ -380,6 +381,10 @@ func (mgr *Manager) Delete(ctx context.Context, tok string) error {
 		if userID != "" {
 			mgr.untrackActive(ctx, userID, tok)
 		}
+		// the id -> token index entry goes with the session
+		if revokedSession != nil && revokedSession.ID != "" {
+			_ = mgr.secStore.Delete(ctx, idKey(revokedSession.ID))
+		}
 	}
 
 	// 2. delete session row from database (unless PreserveSessionInDatabase is enabled)
@@ -406,6 +411,43 @@ func (mgr *Manager) Delete(ctx context.Context, tok string) error {
 	return nil
 }
 
+// DeleteByID revokes the session with the given id in every storage layout: the id is resolved to its
+// token through the secondary-storage id index (or, when the DB is authoritative, the session row) and the
+// session is then deleted like any other revocation. It returns autherr.ErrSessionNotFound when no live
+// session has that id.
+func (mgr *Manager) DeleteByID(ctx context.Context, sessionID string) error {
+	// Step 1: an id is required
+	if sessionID == "" {
+		return autherr.ErrSessionNotFound
+	}
+
+	// Step 2: the secondary-storage index finds secondary-only sessions (and cached DB-backed ones)
+	tok := ""
+	if mgr.secStore != nil {
+		tok = mgr.tokenByIDFromStore(ctx, sessionID)
+	}
+
+	// Step 3: otherwise the DB row maps the id to a token (only when the rows are the live sessions: a
+	//         preserved audit trail also holds revoked rows)
+	if tok == "" && mgr.dbIsAuthoritative() && mgr.sessionsRepo != nil {
+		row, err := mgr.sessionsRepo.FindSessionByID(ctx, sessionID)
+		if err != nil && !isNotFound(err) {
+			return fmt.Errorf("sessions: find by id: %w", err)
+		}
+		if row != nil && row.ExpiresAt.After(mgr.now()) {
+			tok = row.Token
+		}
+	}
+
+	// Step 4: nothing found, nothing to revoke
+	if tok == "" {
+		return autherr.ErrSessionNotFound
+	}
+
+	// Step 5: revoke by token (cache, DB row, active index, id index and SessionRevoked hooks)
+	return mgr.Delete(ctx, tok)
+}
+
 // DeleteUserSessions revokes every session of userID (including legacy JWT sessions in the database) and
 // fires the SessionRevoked hooks for each removed session (so, e.g., the access-token blacklist applies).
 func (mgr *Manager) DeleteUserSessions(ctx context.Context, userID string) error {
@@ -419,6 +461,9 @@ func (mgr *Manager) DeleteUserSessions(ctx context.Context, userID string) error
 				logger.ErrorCtx(ctx, "sessions: delete cached token failed", err, nil)
 				slog.Warn("sessions: delete cached token failed", "err", err)
 				incCacheError(ctx)
+			}
+			if rs.ID != "" {
+				_ = mgr.secStore.Delete(ctx, idKey(rs.ID))
 			}
 		}
 		if err := mgr.secStore.Delete(ctx, activeKey(userID)); err != nil {
