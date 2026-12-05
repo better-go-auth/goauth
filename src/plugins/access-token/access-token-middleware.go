@@ -80,7 +80,7 @@ func (p *Plugin) buildMiddleware(authCfg config.AuthConfig) func(ctx huma.Contex
 						if idgen.IsToken(tok) {
 							signedCookieVal := cm.Signed(tok)
 							if r, _ := safeHumagoUnwrap(ctx); r != nil {
-								injectCookieHeader(r, cookieName, signedCookieVal)
+								injectCookieHeader(r, cookieName, signedCookieVal, cm.Name(cookies.CookieSessionData))
 							}
 						}
 
