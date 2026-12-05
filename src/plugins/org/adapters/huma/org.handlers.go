@@ -141,5 +141,6 @@ func (h *OrgHandler) SetActiveOrg(ctx context.Context, input *SetActiveOrgInput)
 	if err != nil {
 		return nil, humatypes.RespondErr(err)
 	}
-	return humatypes.MakeRes(resp, http.StatusOK), nil
+	// Step 5: rewrite the session_data cookie cache so get-session shows the new active organization
+	return humatypes.MakeRes(resp, http.StatusOK, h.refreshedCookies(resp, input.Cookie)...), nil
 }

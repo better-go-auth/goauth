@@ -19,6 +19,7 @@ import (
 	orgerrors "github.com/better-go-auth/goauth/src/plugins/org/org-errors"
 	orgsvc "github.com/better-go-auth/goauth/src/plugins/org/services"
 	"github.com/better-go-auth/goauth/src/providers/access"
+	"github.com/better-go-auth/goauth/src/providers/cookies"
 )
 
 // OrgHandler holds org-domain services and embeds AuthHandler for authentication.
@@ -27,6 +28,18 @@ type OrgHandler struct {
 	Cfg        config.AuthConfig
 	MiddleWare *middleware.AuthMiddleware
 	authFn     authenticator.AuthenticateFunc
+	// Cookies rewrites the session_data cookie cache after the session changes (nil = no refresh).
+	Cookies *cookies.Manager
+}
+
+// refreshedCookies re-issues the session cookies (including the session_data cache) for sw, whose active
+// organization or team just changed, so the client does not keep a stale cached session. Without a cookie
+// cache nothing is sent.
+func (h *OrgHandler) refreshedCookies(sw *dtos.SessionWithUser, requestCookie string) []http.Cookie {
+	if h.Cookies == nil || sw == nil || !h.Cookies.CookieCacheEnabled() {
+		return nil
+	}
+	return h.Cookies.SessionCookiesWithData(sw, h.Cookies.DontRemember(requestCookie))
 }
 
 // NewOrgHandler creates a new OrgHandler.

@@ -14,6 +14,7 @@ func (p *OrgPlugin) SetupHumaRoutes(api huma.API, mdlware *middleware.AuthMiddle
 	}
 	h := humaorg.NewOrgHandler(p.Service(), mdlware, p.authenticator)
 	h.Cfg = p.authConfig
+	h.Cookies = p.cookieMgr
 	p.handler = h
 	humaorg.SetupOrgRoutes(api, h)
 }
