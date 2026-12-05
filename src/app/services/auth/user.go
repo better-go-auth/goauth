@@ -121,7 +121,8 @@ func (s *Service) UpdateUser(ctx context.Context, current *dtos.SessionWithUser,
 	}
 	updated, err := s.repos.UpdateUser(ctx, current.User.ID, data)
 	if err != nil {
-		return nil, autherr.ErrFailedToUpdateUser
+		// a username taken by a concurrent update is a conflict, not a failure
+		return nil, autherr.UsernameTakenOr(err, autherr.ErrFailedToUpdateUser)
 	}
 	// sessions cached in secondary storage hold a copy of the user; update it everywhere
 	s.sessionMgr.RefreshUser(ctx, updated)

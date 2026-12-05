@@ -105,7 +105,8 @@ func (s *Service) SignUpEmail(ctx context.Context, in dtos.SignUpEmailInput, met
 			}
 		}
 		if created, err = s.repos.CreateUser(ctx, u); err != nil {
-			return autherr.ErrFailedToCreateUser
+			// a username taken by a concurrent sign-up is a conflict, not a failure
+			return autherr.UsernameTakenOr(err, autherr.ErrFailedToCreateUser)
 		}
 		// better-auth keeps passwords on a "credential" account whose accountId is the user id, not on the user row
 		_, err = s.repos.CreateAccount(ctx, &models.Account{

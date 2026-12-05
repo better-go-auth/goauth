@@ -46,6 +46,10 @@ func (r *UserRepo) CreateUser(ctx context.Context, user *models.User) (*models.U
 	user.PrepareSave()
 	// Step 3: Insert user record
 	if err := gormutil.GetDB(ctx, r.db).Create(user).Error; err != nil {
+		// a concurrent sign-up took the username between the availability check and this insert
+		if r.usernameViolation(err, user.Username) {
+			return nil, fmt.Errorf("gorm/user: create: %w: %w", loc_errors.ErrUsernameTaken, err)
+		}
 		return nil, fmt.Errorf("gorm/user: create: %w", err)
 	}
 	return user, nil
@@ -141,6 +145,10 @@ func (r *UserRepo) UpdateUser(ctx context.Context, id string, data map[string]in
 			Where(r.live()).
 			Updates(data)
 		if result.Error != nil {
+			// the username moved to another user between the availability check and this update
+			if r.usernameViolation(result.Error, usernameOf(data["Username"])) {
+				return nil, fmt.Errorf("gorm/user: update: %w: %w", loc_errors.ErrUsernameTaken, result.Error)
+			}
 			return nil, fmt.Errorf("gorm/user: update: %w", result.Error)
 		}
 		// Step 2: nothing matched → not found (MySQL also reports 0 for a no-op update, so the reload below
@@ -164,6 +172,33 @@ func (r *UserRepo) UpdateUser(ctx context.Context, id string, data map[string]in
 		return nil, fmt.Errorf("gorm/user: reload after update: %w", err)
 	}
 	return &user, nil
+}
+
+// usernameViolation reports whether err is the unique username index rejecting a write of username. The
+// driver message names the index; with GORM's TranslateError the driver text is gone (a bare ErrDuplicatedKey),
+// so the answer is then "another live user owns the username", looked up on the base connection (the failed
+// statement may have aborted the surrounding transaction).
+func (r *UserRepo) usernameViolation(err error, username *string) bool {
+	if gormutil.IsUniqueViolationOn(r.db, &models.User{}, "Username", err) {
+		return true
+	}
+	if username == nil || *username == "" || !errors.Is(err, gorm.ErrDuplicatedKey) || strings.Contains(err.Error(), "constraint") {
+		return false
+	}
+	var n int64
+	owned := r.db.Model(&models.User{}).Where(userByUsername(*username), "Username").Where(r.live()).Count(&n)
+	return owned.Error == nil && n > 0
+}
+
+// usernameOf reads the username of an update map value (*string or string).
+func usernameOf(v any) *string {
+	switch u := v.(type) {
+	case *string:
+		return u
+	case string:
+		return &u
+	}
+	return nil
 }
 
 // normalizeEmailUpdate returns data with a string "Email" value trimmed and lowercased (the caller's map is
@@ -292,6 +327,10 @@ func (r *UserRepo) ListUsers(ctx context.Context, filter repo_interfaces.UserFil
 }
 
 // userByID is a struct condition on the primary key; pass "ID" to Where so an empty id matches nothing.
+func userByUsername(username string) *models.User {
+	return &models.User{UserDto: models.UserDto{Username: &username}}
+}
+
 func userByID(id string) *models.User {
 	return &models.User{Base: models.Base{ID: id}}
 }

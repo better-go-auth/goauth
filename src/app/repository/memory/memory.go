@@ -72,7 +72,7 @@ func (r *Repos) CreateUser(_ context.Context, user *models.User) (*models.User, 
 		return nil, errors.New("memory: user phone number already exists")
 	}
 	if r.usernameTaken(user.Username, "") {
-		return nil, errors.New("memory: username already exists")
+		return nil, fmt.Errorf("memory: username already exists: %w", loc_errors.ErrUsernameTaken)
 	}
 	stamp(&user.Base)
 	c := *user
@@ -187,7 +187,7 @@ func (r *Repos) UpdateUser(_ context.Context, id string, data map[string]interfa
 		return nil, errors.New("memory: user phone number already exists")
 	}
 	if r.usernameTaken(next.Username, id) {
-		return nil, errors.New("memory: username already exists")
+		return nil, fmt.Errorf("memory: username already exists: %w", loc_errors.ErrUsernameTaken)
 	}
 	next.UpdatedAt = time.Now().UTC()
 	r.users[id] = &next
