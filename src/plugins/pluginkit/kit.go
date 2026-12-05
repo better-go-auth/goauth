@@ -32,6 +32,7 @@ import (
 	"github.com/better-go-auth/goauth/src/models/dtos"
 	"github.com/better-go-auth/goauth/src/plugins"
 	"github.com/better-go-auth/goauth/src/providers/authcrypto"
+	"github.com/better-go-auth/goauth/src/providers/bgtask"
 	"github.com/better-go-auth/goauth/src/providers/cookies"
 	"github.com/better-go-auth/goauth/src/providers/origin"
 	"github.com/better-go-auth/goauth/src/providers/ratelimit"
@@ -55,6 +56,8 @@ type Kit struct {
 	Store     sec_storage.SecondaryStorage
 	DB        *gorm.DB
 	Limiter   *ratelimit.Limiter
+	// Mail runs message sends (email, SMS) in the background (GoAuth.SendEmailAsync, default on); see Deliver
+	Mail *bgtask.Runner
 
 	generateID func() string
 }
@@ -99,6 +102,7 @@ func New(ictx *plugins.InitContext) (*Kit, error) {
 		Store:      ictx.SecondaryStorage,
 		DB:         ictx.DB,
 		Limiter:    ratelimit.New(ictx.SecondaryStorage).WithFailOpen(ictx.Config.RateLimit.FailOpen),
+		Mail:       bgtask.New(0, ictx.Config.GoAuth.SendEmailTimeout),
 		generateID: ictx.GenerateID,
 	}, nil
 }
@@ -226,6 +230,35 @@ func (k *Kit) rateLimit(path string, rule ratelimit.Rule) func(huma.Context, fun
 
 // Request returns the incoming *http.Request (nil outside HTTP).
 func (k *Kit) Request(ctx context.Context) *http.Request { return config.GetHTTPRequest(ctx) }
+
+// Deliver runs a message send (email, SMS, one-time code). With GoAuth.SendEmailAsync (the default) the send
+// happens in a bounded background worker with a context detached from the request and a timeout; errors are
+// logged and Deliver returns nil at once, so the response does not wait for (or fail with) the sender.
+// With config.SyncEmail() it sends inline and returns the sender's error.
+// Anything the sender needs to be true (a stored code, a token row) must be written BEFORE calling Deliver.
+// req is the request to hand to the app's callback (it is cloned onto the background context).
+func (k *Kit) Deliver(ctx context.Context, name string, req *http.Request, send func(ctx context.Context, req *http.Request) error) error {
+	// Step 1: synchronous mode (or a Kit built without a runner) keeps sender errors visible to the caller
+	if k.Mail == nil || !k.Conf.GoAuth.EmailSendAsync() {
+		return send(ctx, req)
+	}
+	// Step 2: background mode; the request is copied so the sender never reads one the server finished with
+	k.Mail.Go(ctx, name, func(bg context.Context) error {
+		var r *http.Request
+		if req != nil {
+			r = req.Clone(bg)
+		}
+		return send(bg, r)
+	})
+	return nil
+}
+
+// WaitForEmails blocks until every background send started so far has finished (tests, shutdown).
+func (k *Kit) WaitForEmails() {
+	if k.Mail != nil {
+		k.Mail.Wait()
+	}
+}
 
 // Meta returns the IP and user agent to store on new sessions.
 func (k *Kit) Meta(ctx context.Context) svcint.Meta { return humaadapter.SessionMeta(k.Conf, ctx) }

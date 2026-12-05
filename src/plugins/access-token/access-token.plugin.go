@@ -208,6 +208,8 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 	p.IAuthSvc = coreAuthSvc
 	// initialize the legacy services
 	p.vSvc = services.NewVerificationService(repos, vConf)
+	// code sends run in the background unless GoAuth.SendEmailAsync = config.SyncEmail()
+	p.vSvc.EnableBackgroundSend(ictx.Config.GoAuth)
 	p.sessionSvc = services.NewSessionService(sConf, repos, sessMgr, secStorage, ictx.Hooks)
 	p.sessionSvc.Secret = ictx.Config.Secret
 	p.authSvc = services.NewAuthService(&sConf, coreAuthSvc, p.vSvc, p.sessionSvc, repos, txMgr, p.passwords, ictx.Hooks)

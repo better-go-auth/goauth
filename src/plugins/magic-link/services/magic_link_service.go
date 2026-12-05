@@ -189,12 +189,16 @@ func (s *MagicLinkService) SendMagicLink(ctx context.Context, in *dtos.SignInMag
 	if s.cfg.SendMagicLink == nil {
 		return autherr.ErrInternal
 	}
-	if err := s.cfg.SendMagicLink(config.SendMagicLinkData{
+	data := config.SendMagicLinkData{
 		Email:    in.Email,
 		URL:      link,
 		Token:    token,
 		Metadata: in.Metadata,
-	}, req); err != nil {
+	}
+	// inline or in the background (GoAuth.SendEmailAsync); the token row is already stored
+	if err := s.kit.Deliver(ctx, "magic-link", req, func(_ context.Context, r *http.Request) error {
+		return s.cfg.SendMagicLink(data, r)
+	}); err != nil {
 		if ae := autherr.AsAuthError(err); ae != nil {
 			return ae
 		}

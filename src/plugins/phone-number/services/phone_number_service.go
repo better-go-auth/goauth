@@ -63,6 +63,14 @@ func GenerateOTP(length int) (string, error) {
 
 func (s *PhoneNumberService) request(ctx context.Context) *http.Request { return s.kit.Request(ctx) }
 
+// deliverSMS hands a stored code to the app's sender inline or in the background (GoAuth.SendEmailAsync).
+// The code must already be stored when this is called.
+func (s *PhoneNumberService) deliverSMS(ctx context.Context, name string, send func(phoneconfig.OTPData, *http.Request) error, data phoneconfig.OTPData) error {
+	return s.kit.Deliver(ctx, name, s.request(ctx), func(_ context.Context, req *http.Request) error {
+		return send(data, req)
+	})
+}
+
 // validatePhone runs PhoneNumberValidator (send-otp and sign-in only, like better-auth).
 func (s *PhoneNumberService) validatePhone(phoneNumber string) error {
 	if s.cfg.PhoneNumberValidator != nil && !s.cfg.PhoneNumberValidator(phoneNumber) {
@@ -176,7 +184,7 @@ func (s *PhoneNumberService) SendOTP(ctx context.Context, phoneNumber string) er
 		return err
 	}
 	// Step 4: deliver it
-	return s.cfg.SendOTP(phoneconfig.OTPData{PhoneNumber: phoneNumber, Code: code}, s.request(ctx))
+	return s.deliverSMS(ctx, "phone-number-otp", s.cfg.SendOTP, phoneconfig.OTPData{PhoneNumber: phoneNumber, Code: code})
 }
 
 // ─── Sign in with phone number + password ───────────────────────────────────
@@ -271,7 +279,7 @@ func (s *PhoneNumberService) sendSignInCode(ctx context.Context, phoneNumber str
 	}
 	// Step 3: deliver it
 	if s.cfg.SendOTP != nil {
-		return s.cfg.SendOTP(phoneconfig.OTPData{PhoneNumber: phoneNumber, Code: code}, s.request(ctx))
+		return s.deliverSMS(ctx, "phone-number-otp", s.cfg.SendOTP, phoneconfig.OTPData{PhoneNumber: phoneNumber, Code: code})
 	}
 	return nil
 }
@@ -483,7 +491,7 @@ func (s *PhoneNumberService) RequestPasswordReset(ctx context.Context, phoneNumb
 	if user == nil || s.cfg.SendPasswordResetOTP == nil {
 		return nil
 	}
-	return s.cfg.SendPasswordResetOTP(phoneconfig.OTPData{PhoneNumber: phoneNumber, Code: code}, s.request(ctx))
+	return s.deliverSMS(ctx, "phone-number-reset-otp", s.cfg.SendPasswordResetOTP, phoneconfig.OTPData{PhoneNumber: phoneNumber, Code: code})
 }
 
 // ResetPassword mirrors POST /phone-number/reset-password.

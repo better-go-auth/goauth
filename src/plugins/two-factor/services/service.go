@@ -759,8 +759,12 @@ func (s *Service) SendOTP(ctx context.Context) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Step 4: deliver it; failures are logged, never reported (better-auth runs it in the background)
-	if err := s.cfg.OTPOptions.SendOTP(ctx, tfconfig.SendOTPData{User: p.user, OTP: code}, s.kit.Request(ctx)); err != nil {
+	// Step 4: deliver it, in the background by default (GoAuth.SendEmailAsync) or inline with config.SyncEmail();
+	// failures are logged, never reported (better-auth runs it in the background); the code is already stored
+	data := tfconfig.SendOTPData{User: p.user, OTP: code}
+	if err := s.kit.Deliver(ctx, "two-factor-otp", s.kit.Request(ctx), func(bg context.Context, req *http.Request) error {
+		return s.cfg.OTPOptions.SendOTP(bg, data, req)
+	}); err != nil {
 		slog.Error("two-factor: failed to send two-factor OTP", "error", err)
 	}
 	return &Result{Body: tfdtos.StatusResponse{Status: true}}, nil

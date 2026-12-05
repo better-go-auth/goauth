@@ -13,6 +13,7 @@ import (
 	"github.com/better-go-auth/goauth/src/models"
 	"github.com/better-go-auth/goauth/src/plugins/access-token/services/interfaces"
 	"github.com/better-go-auth/goauth/src/providers/authcrypto"
+	"github.com/better-go-auth/goauth/src/providers/bgtask"
 	"gorm.io/gorm"
 )
 
@@ -21,6 +22,24 @@ type VerificationService struct {
 	Repo   repo_interfaces.IVerificationRepo
 	GormDB *gorm.DB
 	Config config.EmailVerification
+	// mail runs code sends in the background; nil (the default for a service built directly) sends inline.
+	// The plugin enables it from GoAuth.SendEmailAsync with EnableBackgroundSend.
+	mail *bgtask.Runner
+}
+
+// EnableBackgroundSend makes code sends run from a bounded background worker (GoAuth.SendEmailAsync, the
+// default) instead of inside the request; the sender's error is then only logged.
+func (vSvc *VerificationService) EnableBackgroundSend(goauth config.GoAuthConfig) {
+	if goauth.EmailSendAsync() {
+		vSvc.mail = bgtask.New(0, goauth.SendEmailTimeout)
+	}
+}
+
+// WaitForEmails blocks until every background code send started so far has finished (tests, shutdown).
+func (vSvc *VerificationService) WaitForEmails() {
+	if vSvc.mail != nil {
+		vSvc.mail.Wait()
+	}
 }
 
 var _ interfaces.IVerificationService = (*VerificationService)(nil)
@@ -56,10 +75,6 @@ func (vSvc *VerificationService) SendVerification(ctx context.Context, identifie
 	if err != nil {
 		return dtos.InternalErrMS[bool]("Hashing Error"), err
 	}
-	emailerr := vSvc.Config.GoAuth.CodeSender.SendVerificationCode(identifier, verificationCode)
-	if emailerr != nil {
-		return dtos.InternalErrMS[bool]("Queueing Email error"), emailerr
-	}
 
 	expiresIn := vSvc.Config.GoAuth.CodeExpiresIn
 	if expiresIn <= 0 {
@@ -70,6 +85,8 @@ func (vSvc *VerificationService) SendVerification(ctx context.Context, identifie
 	if opt != nil {
 		userID = opt.UserId
 	}
+	// the code is stored BEFORE the send, so a code that reaches the user (possibly from the background
+	// worker) always has its row
 	_, err = vSvc.Repo.UpsertVerificationValue(ctx, &models.Verification{
 		Base:       models.Base{ID: models.NewID()},
 		ExpiresAt:  time.Now().Add(expiresIn),
@@ -80,6 +97,15 @@ func (vSvc *VerificationService) SendVerification(ctx context.Context, identifie
 	if err != nil {
 		logger.ErrorCtx(ctx, "error creating verification", err, nil)
 		return dtos.InternalErrMS[bool]("creating Error"), err
+	}
+	// inline: the sender's error is returned; background: it is logged and the request answers at once
+	sender := vSvc.Config.GoAuth.CodeSender
+	if vSvc.mail != nil {
+		vSvc.mail.Go(ctx, "access-token-code", func(context.Context) error {
+			return sender.SendVerificationCode(identifier, verificationCode)
+		})
+	} else if emailerr := sender.SendVerificationCode(identifier, verificationCode); emailerr != nil {
+		return dtos.InternalErrMS[bool]("Queueing Email error"), emailerr
 	}
 	return dtos.SuccessCreated(true, 1), nil
 

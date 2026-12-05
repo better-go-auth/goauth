@@ -413,6 +413,8 @@ func TestOrgConfig_SendInvitationEmail(t *testing.T) {
 		Role:           orgmodels.OrgRoleMember,
 	})
 	require.NoError(t, err)
+	// the send runs in the background (GoAuth.SendEmailAsync default): wait for it before reading what it captured
+	env.OrgService.(interface{ WaitForEmails() }).WaitForEmails()
 	require.True(t, emailSent)
 	require.Equal(t, inv.ID, sentInput.ID)
 	require.Equal(t, "recipient@example.com", sentInput.Email)

@@ -83,6 +83,8 @@ func TestAccessTokenPlugin_FullFlow(t *testing.T) {
 		Session:           config.Session{ExpiresIn: 24 * time.Hour},
 		EmailVerification: vConf,
 	}
+	// the test reads the sent code right after the call, so send inline
+	authCfg.GoAuth.SendEmailAsync = config.SyncEmail()
 	authCfg.SetDefaults()
 
 	authService := authsvc.New(authsvc.Deps{

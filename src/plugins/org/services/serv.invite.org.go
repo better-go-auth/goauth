@@ -194,8 +194,9 @@ func (s *OrgService) InviteMember(ctx context.Context, inviterID string, input d
 	if inviterMember != nil {
 		inviterMemberVal = *inviterMember
 	}
+	// the invitation row is already stored; the send runs inline or in the background (GoAuth.SendEmailAsync)
 	if s.Config.SendInvitationEmail != nil {
-		_ = s.Config.SendInvitationEmail(ctx, orgconfig.SendInvitationInput{
+		in := orgconfig.SendInvitationInput{
 			ID:           created.ID,
 			Role:         string(created.Role),
 			Email:        created.Email,
@@ -203,6 +204,9 @@ func (s *OrgService) InviteMember(ctx context.Context, inviterID string, input d
 			Invitation:   *created,
 			Inviter:      inviterMemberVal,
 			InviterUser:  inviterUser,
+		}
+		s.deliver(ctx, "org-invitation", func(bg context.Context) error {
+			return s.Config.SendInvitationEmail(bg, in)
 		})
 	} else if s.Config.SendOrgInvitation != nil {
 		inviterName := ""
@@ -214,9 +218,10 @@ func (s *OrgService) InviteMember(ctx context.Context, inviterID string, input d
 			orgName = org.Name
 		}
 		inviteURL := fmt.Sprintf("%s%s/organization/accept-invitation?invitationId=%s", s.Cfg.BaseURL, s.Cfg.BasePath, created.ID)
-		go func() {
-			_ = s.Config.SendOrgInvitation(context.Background(), input.Email, inviterName, orgName, inviteURL)
-		}()
+		to := input.Email
+		s.deliver(ctx, "org-invitation", func(bg context.Context) error {
+			return s.Config.SendOrgInvitation(bg, to, inviterName, orgName, inviteURL)
+		})
 	}
 
 	return created, nil
