@@ -255,23 +255,34 @@ func (s *AdminService) BanUser(ctx context.Context, input admindtos.AdminBanUser
 		return nil, err
 	}
 
-	if s.hooks != nil {
-		_ = s.hooks.TriggerUserBanned(ctx, input.UserID, input.BanReason)
-	}
-
-	// Terminate all sessions for the banned user (the session manager also clears secondary storage and
-	// fires SessionRevoked per session; the raw cache cleanup is only for setups without it)
-	if s.sessionMgr != nil {
-		if err := s.sessionMgr.DeleteUserSessions(ctx, input.UserID); err != nil {
-			return nil, fmt.Errorf("adminsvc: revoke sessions on ban: %w", err)
-		}
-	} else {
-		deleteSecondaryStorageSessions(s.secondaryStorage, input.UserID)
-		_ = s.adminRepo.RevokeUserSessions(ctx, input.UserID)
+	// the ban side effects (UserBanned hooks, session revocation) are shared with update-user banned:true
+	if err := s.onUserBanned(ctx, input.UserID, input.BanReason); err != nil {
+		return nil, err
 	}
 
 	u := dtos.UserFromModel(user)
 	return &u, nil
+}
+
+// onUserBanned runs what follows a ban, whichever endpoint set it (ban-user, or update-user with
+// banned:true): the UserBanned hooks fire and every session of the user is terminated.
+func (s *AdminService) onUserBanned(ctx context.Context, userID string, reason *string) error {
+	// Step 1: let plugins react to the ban (a hook failure does not undo it)
+	if s.hooks != nil {
+		_ = s.hooks.TriggerUserBanned(ctx, userID, reason)
+	}
+
+	// Step 2: terminate all sessions for the banned user (the session manager also clears secondary storage
+	// and fires SessionRevoked per session; the raw cache cleanup is only for setups without it)
+	if s.sessionMgr != nil {
+		if err := s.sessionMgr.DeleteUserSessions(ctx, userID); err != nil {
+			return fmt.Errorf("adminsvc: revoke sessions on ban: %w", err)
+		}
+	} else {
+		deleteSecondaryStorageSessions(s.secondaryStorage, userID)
+		_ = s.adminRepo.RevokeUserSessions(ctx, userID)
+	}
+	return nil
 }
 
 // UnbanUser removes an existing ban on a user.
@@ -328,16 +339,16 @@ func (s *AdminService) UpdateUser(ctx context.Context, input admindtos.AdminUpda
 		return nil, err
 	}
 
-	// Step 4: keep sessions in line with the new row. A ban ends them; anything else (role, name, email...)
-	// rewrites the user copy cached in secondary storage so the change applies on the next request
-	if s.sessionMgr != nil && updated != nil {
-		if updated.Banned {
-			if _, touched := updates["Banned"]; touched {
-				if err := s.sessionMgr.DeleteUserSessions(ctx, input.UserID); err != nil {
-					return nil, fmt.Errorf("adminsvc: revoke sessions on ban: %w", err)
-				}
-			}
-		} else if refresher, ok := s.sessionMgr.(interface {
+	// Step 4: keep sessions in line with the new row. A ban (banned:true) runs the same logic as ban-user
+	// (UserBanned hooks, sessions ended); anything else (role, name, email...) rewrites the user copy cached
+	// in secondary storage so the change applies on the next request. There is no unban hook: banned:false
+	// only clears the flag, like unban-user.
+	if _, touched := updates["Banned"]; touched && updated != nil && updated.Banned {
+		if err := s.onUserBanned(ctx, input.UserID, updated.BanReason); err != nil {
+			return nil, err
+		}
+	} else if s.sessionMgr != nil && updated != nil {
+		if refresher, ok := s.sessionMgr.(interface {
 			RefreshUser(ctx context.Context, user *models.User)
 		}); ok {
 			refresher.RefreshUser(ctx, updated)

@@ -3,8 +3,13 @@ package security
 // Phase 5.1 / 5.2 (admin): update-user allowlist, self-ban/self-remove checks, soft-deleted users.
 
 import (
+	"context"
+	"github.com/better-go-auth/goauth/src/models/migration"
+	plugin "github.com/better-go-auth/goauth/src/plugins"
+	compattest "github.com/better-go-auth/goauth/src/tests/compat"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/better-go-auth/goauth/src/config"
@@ -244,5 +249,84 @@ func TestAdminSoftDeletedUsersExcluded(t *testing.T) {
 	after := dbUser(t, env, target.ID)
 	if after.Role != before.Role || after.Banned || after.Name != before.Name {
 		t.Fatalf("tombstone modified: before=%+v after=%+v", before, after)
+	}
+}
+
+// banRecorder is a plugin that records the UserBanned hook calls.
+type banRecorder struct {
+	mu     sync.Mutex
+	banned []string
+}
+
+func (p *banRecorder) ID() string                       { return "test-ban-recorder" }
+func (p *banRecorder) Migrator() migration.IMigrator    { return nil }
+func (p *banRecorder) Services() map[string]any         { return nil }
+func (p *banRecorder) Routes() []plugin.RouteDescriptor { return nil }
+func (p *banRecorder) Init(ictx *plugin.InitContext) error {
+	ictx.Hooks.OnUserBanned(func(_ context.Context, userID string, _ *string) error {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.banned = append(p.banned, userID)
+		return nil
+	})
+	return nil
+}
+
+func (p *banRecorder) count(userID string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, id := range p.banned {
+		if id == userID {
+			n++
+		}
+	}
+	return n
+}
+
+// TestAdminBan_UpdateUserFiresUserBannedLikeBanUser: ban-user and update-user with banned:true share one ban
+// path, so both fire the UserBanned hook and end the user's sessions; banned:false only clears the flag
+// (there is no unban hook) and lets the user sign in again.
+func TestAdminBan_UpdateUserFiresUserBannedLikeBanUser(t *testing.T) {
+	for _, via := range []string{"ban-user", "update-user"} {
+		t.Run(via, func(t *testing.T) {
+			rec := &banRecorder{}
+			helpers.RunForEachSessionStorage(t, helpers.SecurityEnvOptions{Admin: true, AdminOptions: adminRolesOption(), Plugins: []plugin.Plugin{rec}}, func(t *testing.T, env *helpers.SecurityEnv) {
+				adm := userWithRole(t, env, "ban-adm", "admin")
+				target := env.SignUp(t, helpers.UniqueEmail("ban-target"))
+				before := rec.count(target.ID)
+
+				// Step 1: ban
+				var r *compattest.Response
+				if via == "ban-user" {
+					r = adm.Post(t, "/admin/ban-user", map[string]any{"userId": target.ID})
+				} else {
+					r = adm.Post(t, "/admin/update-user", map[string]any{"userId": target.ID, "data": map[string]any{"banned": true}})
+				}
+				if r.Status != http.StatusOK {
+					t.Fatalf("%s: %d %s", via, r.Status, r.Body)
+				}
+
+				// Step 2: the hook fired exactly once and the sessions are gone
+				if got := rec.count(target.ID) - before; got != 1 {
+					t.Fatalf("UserBanned fired %d times, want 1", got)
+				}
+				if target.HasSession(t) {
+					t.Fatal("banned user still has a session")
+				}
+
+				// Step 3: banned:false lifts the ban without firing UserBanned, and sign-in works again
+				r = adm.Post(t, "/admin/update-user", map[string]any{"userId": target.ID, "data": map[string]any{"banned": false}})
+				if r.Status != http.StatusOK {
+					t.Fatalf("unban via update-user: %d %s", r.Status, r.Body)
+				}
+				if got := rec.count(target.ID) - before; got != 1 {
+					t.Fatalf("unban fired UserBanned (%d total), want 1", got)
+				}
+				if r := target.SignIn(t); r.Status != http.StatusOK {
+					t.Fatalf("sign-in after unban: %d %s", r.Status, r.Body)
+				}
+			})
+		})
 	}
 }
