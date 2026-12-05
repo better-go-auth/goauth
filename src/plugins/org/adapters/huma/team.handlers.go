@@ -67,7 +67,8 @@ type ListTeamMembersOutput struct {
 }
 
 type SetActiveTeamOutput struct {
-	Body authdtos.SessionWithUser
+	SetCookie []http.Cookie `header:"Set-Cookie"`
+	Body      authdtos.SessionWithUser
 }
 
 // ─── Team Handlers ────────────────────────────────────────────────────────────
@@ -187,7 +188,8 @@ func (h *OrgHandler) SetActiveTeam(ctx context.Context, in *SetActiveTeamInput) 
 		}
 		return nil, humatypes.RespondErr(err)
 	}
-	return &SetActiveTeamOutput{Body: *updated}, nil
+	// rewrite the session_data cookie cache so get-session shows the new active team
+	return &SetActiveTeamOutput{Body: *updated, SetCookie: h.refreshedCookies(updated, in.Cookie)}, nil
 }
 
 type ListTeamMembersInput struct {

@@ -222,12 +222,16 @@ func (s *OrgService) UpdateRoleBy(ctx context.Context, orgID, roleName, roleID s
 				return err
 			}
 		}
-		// Step 7: Persist the rename, and move every member holding the old name (multi-role strings too)
+		// Step 7: Persist the rename, and move every member and pending invitation holding the old name (multi-role strings too)
 		if newName != "" && newName != existing.Role {
 			if err := s.orgRoleRepo.RenameRole(txCtx, orgID, existing.Role, newName); err != nil {
 				return err
 			}
 			if err := s.renameMemberRoles(txCtx, orgID, existing.Role, newName); err != nil {
+				return err
+			}
+			// pending invitations carrying the old name move too
+			if err := s.renameInvitationRoles(txCtx, orgID, existing.Role, newName); err != nil {
 				return err
 			}
 			if updated, err = s.orgRoleRepo.GetRole(txCtx, orgID, newName); err != nil {
@@ -348,19 +352,7 @@ func (s *OrgService) renameMemberRoles(ctx context.Context, orgID, oldRole, newR
 			if !hasRole(string(m.Role), oldRole) {
 				continue
 			}
-			parts := access.SplitRoles(string(m.Role))
-			out := make([]string, 0, len(parts))
-			seen := map[string]bool{}
-			for _, r := range parts {
-				if r == oldRole {
-					r = newRole
-				}
-				if !seen[r] {
-					seen[r] = true
-					out = append(out, r)
-				}
-			}
-			if _, err := s.memberRepo.UpdateMember(ctx, m.ID, map[string]interface{}{"Role": strings.Join(out, ",")}); err != nil {
+			if _, err := s.memberRepo.UpdateMember(ctx, m.ID, map[string]interface{}{"Role": replaceRole(string(m.Role), oldRole, newRole)}); err != nil {
 				return fmt.Errorf("orgsvc: rename member role: %w", err)
 			}
 		}
@@ -370,6 +362,58 @@ func (s *OrgService) renameMemberRoles(ctx context.Context, orgID, oldRole, newR
 			return nil
 		}
 	}
+}
+
+// replaceRole replaces oldRole by newRole in a comma-separated role list ("admin,editor" -> "admin,writer");
+// a list already holding newRole drops the duplicate.
+func replaceRole(roles, oldRole, newRole string) string {
+	parts := access.SplitRoles(roles)
+	out := make([]string, 0, len(parts))
+	seen := map[string]bool{}
+	for _, r := range parts {
+		if r == oldRole {
+			r = newRole
+		}
+		if !seen[r] {
+			seen[r] = true
+			out = append(out, r)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+// renameInvitationRoles replaces oldRole by newRole in the role of every pending invitation of orgID that
+// carries it (multi-role strings too), so accepting such an invitation after a rename does not fail on a role
+// that no longer exists. Invitations that are no longer pending keep their history untouched.
+func (s *OrgService) renameInvitationRoles(ctx context.Context, orgID, oldRole, newRole string) error {
+	if s.inviteRepo == nil {
+		return nil
+	}
+	const pageSize = 500
+	// Step 1: collect the affected invitations first; the updates below must not shift the pages being read
+	var affected []models.Invitation
+	for offset := 0; ; {
+		invs, total, err := s.inviteRepo.ListInvitationsByOrgID(ctx, orgID, models.Pagination{Limit: pageSize, Offset: offset})
+		if err != nil {
+			return fmt.Errorf("orgsvc: list invitations: %w", err)
+		}
+		for _, inv := range invs {
+			if inv.Status == models.InvitationPending && hasRole(string(inv.Role), oldRole) {
+				affected = append(affected, inv)
+			}
+		}
+		offset += len(invs)
+		if len(invs) == 0 || int64(offset) >= total {
+			break
+		}
+	}
+	// Step 2: rewrite their role strings
+	for _, inv := range affected {
+		if _, err := s.inviteRepo.UpdateInvitation(ctx, inv.ID, map[string]interface{}{"Role": replaceRole(string(inv.Role), oldRole, newRole)}); err != nil {
+			return fmt.Errorf("orgsvc: rename invitation role: %w", err)
+		}
+	}
+	return nil
 }
 
 // roleIsAssigned reports whether any member of orgID holds role (exact match within "a,b" strings).

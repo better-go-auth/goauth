@@ -384,7 +384,7 @@ func (k *Kit) CreateUser(ctx context.Context, user *models.User) (*models.User, 
 	// Step 3: insert
 	created, err := k.Repos.CreateUser(ctx, user)
 	if err != nil {
-		return nil, autherr.ErrFailedToCreateUser
+		return nil, autherr.UsernameTakenOr(err, autherr.ErrFailedToCreateUser)
 	}
 	// Step 4: after-create hooks (e.g. email-otp sending a verification code)
 	if k.Hooks != nil {

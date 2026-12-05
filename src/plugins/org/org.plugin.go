@@ -20,6 +20,7 @@ import (
 	orgsvc "github.com/better-go-auth/goauth/src/plugins/org/services"
 	"github.com/better-go-auth/goauth/src/providers/access"
 	"github.com/better-go-auth/goauth/src/providers/authenticator"
+	"github.com/better-go-auth/goauth/src/providers/cookies"
 	sec_storage "github.com/better-go-auth/goauth/src/providers/sec-storage"
 	"github.com/danielgtaylor/huma/v2"
 )
@@ -37,6 +38,7 @@ type OrgPlugin struct {
 	hookService   *orgsvc.OrgHookService
 	handler       *humaorg.OrgHandler
 	authenticator authenticator.AuthenticateFunc
+	cookieMgr     *cookies.Manager
 	secStorage    sec_storage.SecondaryStorage
 	middleware    *orgmiddleware.OrgAuthMiddleware
 }
@@ -154,6 +156,10 @@ func (p *OrgPlugin) Init(ictx *plugin.InitContext) error {
 	if ictx != nil {
 		p.authConfig = ictx.Config
 		p.authenticator = ictx.Authenticator
+		p.cookieMgr = ictx.CookieManager
+		if p.cookieMgr == nil {
+			p.cookieMgr = cookies.New(ictx.Config)
+		}
 		if ictx.Hooks != nil {
 			ictx.Hooks.Register(p.hookService)
 			// the service fires ActiveOrgChanged after a successful set-active

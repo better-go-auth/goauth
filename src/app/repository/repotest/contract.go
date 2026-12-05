@@ -590,6 +590,20 @@ func testUpdateContract(t *testing.T, r repo_interfaces.IAuthRepos) {
 		require.NoError(t, err)
 	})
 
+	t.Run("update lowercases the email like create", func(t *testing.T) {
+		u := mustCreateUser(t, r, "upd-case@example.com")
+		got, err := r.UpdateUser(ctx, u.ID, map[string]interface{}{"Email": "  Upd-Case-NEW@Example.COM "})
+		require.NoError(t, err)
+		require.Equal(t, "upd-case-new@example.com", got.Email)
+		found, err := r.FindUserByEmail(ctx, "UPD-CASE-NEW@example.com")
+		require.NoError(t, err)
+		require.Equal(t, u.ID, found.ID)
+		// the lowercased address still collides with another user's
+		other := mustCreateUser(t, r, "upd-case-other@example.com")
+		_, err = r.UpdateUser(ctx, other.ID, map[string]interface{}{"Email": "Upd-Case-New@example.com"})
+		require.Error(t, err, "a differently cased copy of a taken address is a duplicate")
+	})
+
 	t.Run("soft-deleted users are not updated", func(t *testing.T) {
 		u := mustCreateUser(t, r, "upd-soft@example.com")
 		require.NoError(t, r.SoftDeleteUser(ctx, u.ID))
