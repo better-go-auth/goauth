@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "better-auth": "latest"
+    "better-auth": "~1.6.16"
   }
 }
