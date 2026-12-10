@@ -63,6 +63,7 @@ import (
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/plugins/bearer"
 	bearerconfig "github.com/better-go-auth/goauth/src/plugins/bearer/config"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
 )
@@ -90,7 +91,7 @@ func main() {
 			BasePath: "/api/auth",
 			Secret:   "your-at-least-32-characters-long-secret-key!",
 		},
-		Conn: db,
+		Store: gormstore.New(db), // GORM-backed storage (sqlite, postgres, mysql)
 		Plugins: []goauth.Plugin{
 			bearer.New(bearerconfig.DefaultConfig()), // Opaque bearer token support
 		},
