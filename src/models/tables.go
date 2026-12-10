@@ -8,10 +8,10 @@ import (
 // better-auth model names. They key the table and column configuration (GoAuthConfig.TableNames / Columns)
 // and, under the default preset, are the table names themselves.
 const (
-	ModelUser             = "user"
-	ModelSession          = "session"
-	ModelAccount          = "account"
-	ModelVerification     = "verification"
+	ModelUser         = "user"
+	ModelSession      = "session"
+	ModelAccount      = "account"
+	ModelVerification = "verification"
 	//org plugins
 	ModelOrganization     = "organization"
 	ModelMember           = "member"
@@ -20,11 +20,11 @@ const (
 	ModelTeamMember       = "teamMember"
 	ModelOrganizationRole = "organizationRole"
 	//jwk plugins
-	ModelJWKS             = "jwks"
+	ModelJWKS = "jwks"
 	//twofactor plugins
-	ModelTwoFactor        = "twoFactor"
+	ModelTwoFactor = "twoFactor"
 	//passkey
-	ModelPasskey          = "passkey"
+	ModelPasskey = "passkey"
 )
 
 func init() {
