@@ -2,7 +2,6 @@ package accesstoken
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -12,7 +11,9 @@ import (
 	"github.com/better-go-auth/goauth/src/app/repository/repo_interfaces"
 	authint "github.com/better-go-auth/goauth/src/app/services/interfaces"
 
+	"github.com/better-go-auth/goauth/src/common/autherr"
 	constant "github.com/better-go-auth/goauth/src/common/consts"
+	"github.com/better-go-auth/goauth/src/common/guarderr"
 	"github.com/better-go-auth/goauth/src/common/interfaces"
 	"github.com/better-go-auth/goauth/src/common/middleware"
 	"github.com/better-go-auth/goauth/src/config"
@@ -282,6 +283,12 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 
 // RequireRefreshToken returns a Huma middleware that requires a valid session.token (Refresh Token)
 // and explicitly rejects Access Token JWTs (3-segment tokens).
+// errAccessTokenNotAllowed rejects an access JWT on an operation that needs a stateful session token.
+var errAccessTokenNotAllowed = autherr.ErrUnauthorized.WithMessage("access token not allowed for this operation")
+
+// errAccessTokenOnRefreshRoute rejects an access JWT on a refresh-token-only route.
+var errAccessTokenOnRefreshRoute = autherr.ErrUnauthorized.WithMessage("access token not allowed on refresh-token-only route")
+
 func (p *Plugin) RequireRefreshToken() func(ctx huma.Context, next func(huma.Context)) {
 	return func(ctx huma.Context, next func(huma.Context)) {
 		// 1. Check Authorization header for access token JWT
@@ -293,11 +300,7 @@ func (p *Plugin) RequireRefreshToken() func(ctx huma.Context, next func(huma.Con
 			raw := strings.TrimSpace(authHeader[7:])
 			// A 3-segment token is an access token JWT, which is forbidden on refresh-token-only routes
 			if strings.Count(raw, ".") == 2 {
-				ctx.SetStatus(http.StatusUnauthorized)
-				ctx.SetHeader("Content-Type", "application/json")
-				_ = json.NewEncoder(ctx.BodyWriter()).Encode(map[string]any{
-					"message": "access token not allowed on refresh-token-only route",
-				})
+				guarderr.Write(ctx, errAccessTokenOnRefreshRoute)
 				return
 			}
 		}

@@ -4,11 +4,11 @@ package middleware
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
 	"github.com/better-go-auth/goauth/src/common/consts"
+	"github.com/better-go-auth/goauth/src/common/guarderr"
 	"github.com/better-go-auth/goauth/src/plugins/org/config"
 	orgsvc "github.com/better-go-auth/goauth/src/plugins/org/services"
 	"github.com/better-go-auth/goauth/src/providers/token"
@@ -99,14 +99,14 @@ func (m *OrgAuthMiddleware) HTTPAuthorize(opts AuthOptions) func(http.Handler) h
 			// Step 1: Extract authenticated claims from request context
 			claims, ok := claimsFromHTTPCtx(r.Context())
 			if !ok || claims.UserID == "" {
-				writeHTTPAuthError(w, autherr.ErrUnauthorized)
+				guarderr.WriteHTTP(w, r, autherr.ErrUnauthorized)
 				return
 			}
 
 			// Step 2: Resolve Active Organization ID and member role
 			orgID, role, authErr := m.resolveOrgAndRole(r.Context(), claims, r.Header.Get("X-Organization-Id"))
 			if authErr != nil {
-				writeHTTPAuthError(w, authErr)
+				guarderr.WriteHTTP(w, r, authErr)
 				return
 			}
 
@@ -118,7 +118,7 @@ func (m *OrgAuthMiddleware) HTTPAuthorize(opts AuthOptions) func(http.Handler) h
 				Method:      opts.Method,
 			})
 			if err != nil || !authorized {
-				writeHTTPAuthError(w, autherr.ErrForbidden)
+				guarderr.WriteHTTP(w, r, autherr.ErrForbidden)
 				return
 			}
 
@@ -186,20 +186,7 @@ func claimsFromHTTPCtx(ctx context.Context) (token.CustomClaims, bool) {
 	return token.CustomClaims{}, false
 }
 
+// writeAuthError rejects a Huma request through guarderr (challenge header, route's error format).
 func writeAuthError(ctx huma.Context, err *autherr.AuthError) {
-	if err == nil {
-		err = autherr.ErrUnauthorized
-	}
-	ctx.SetStatus(err.StatusCode)
-	ctx.SetHeader("Content-Type", "application/json")
-	_ = json.NewEncoder(ctx.BodyWriter()).Encode(err)
-}
-
-func writeHTTPAuthError(w http.ResponseWriter, err *autherr.AuthError) {
-	if err == nil {
-		err = autherr.ErrUnauthorized
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(err.StatusCode)
-	_ = json.NewEncoder(w).Encode(err)
+	guarderr.Write(ctx, err)
 }

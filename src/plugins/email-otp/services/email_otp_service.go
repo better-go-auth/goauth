@@ -132,6 +132,13 @@ func (s *EmailOTPService) dispatchOTP(ctx context.Context, data emailotpconfig.S
 // WaitForEmails blocks until every background OTP send started so far has finished (tests, shutdown).
 func (s *EmailOTPService) WaitForEmails() { s.mail.Wait() }
 
+// SetLimiter makes the service count in goauth's shared rate limiter.
+func (s *EmailOTPService) SetLimiter(l *ratelimit.Limiter) {
+	if l != nil {
+		s.limiter = l
+	}
+}
+
 // SetSecondaryStorage configures secondary storage used for distributed rate limiting.
 func (s *EmailOTPService) SetSecondaryStorage(storage sec_storage.SecondaryStorage) {
 	s.secStorage = storage

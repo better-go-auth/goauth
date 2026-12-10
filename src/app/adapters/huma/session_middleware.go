@@ -7,6 +7,7 @@ import (
 	serv_interfaces "github.com/better-go-auth/goauth/src/app/services/interfaces"
 	sessionsvc "github.com/better-go-auth/goauth/src/app/services/session"
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
+	"github.com/better-go-auth/goauth/src/common/guarderr"
 	"github.com/better-go-auth/goauth/src/models/dtos"
 	"github.com/better-go-auth/goauth/src/providers/cookies"
 	"github.com/danielgtaylor/huma/v2"
@@ -121,12 +122,13 @@ func (r *Resolver) require(fresh bool) func(huma.Context, func(huma.Context)) {
 			writeError(ctx, autherr.ErrFailedToGetSession)
 			return
 		}
+		// guard rejections go through guarderr: WWW-Authenticate challenge and the route's error format
 		if sw == nil {
-			writeError(ctx, autherr.ErrUnauthorized)
+			guarderr.Write(ctx, autherr.ErrUnauthorized)
 			return
 		}
 		if fresh && !r.isFresh(sw) {
-			writeError(ctx, autherr.ErrSessionNotFresh)
+			guarderr.Write(ctx, autherr.ErrSessionNotFresh)
 			return
 		}
 		next(huma.WithContext(ctx, WithSession(ctx.Context(), sw)))

@@ -88,14 +88,37 @@ type VerificationOptions struct {
 // counters regardless; enable the limiter in production for request-rate protection on top.
 type RateLimitOptions struct {
 	Enabled bool
-	Window  time.Duration
-	Max     int
+	// Window and Max are the global rule (default 10s / 100, better-auth's). Sign-in, sign-up, change-password
+	// and change-email get 3 per 10s, and the endpoints that send email 3 per minute, unless a plugin route
+	// or CustomRules says otherwise.
+	Window time.Duration
+	Max    int
+	// Storage selects where counters live: "" (secondary storage when configured, else memory),
+	// RateLimitStorageMemory or RateLimitStorageSecondary. Memory counters are per process; run several
+	// instances with secondary storage (e.g. Redis). better-auth's "database" storage is not supported.
 	Storage string
+	// CustomRules overrides the rule per path relative to BasePath ("/sign-in/email"; "*" matches within one
+	// segment, "**" across segments), like better-auth's customRules. Disabled turns limiting off for it.
+	CustomRules map[string]RateLimitRule
 	// FailOpen lets requests through when the rate-limit store (secondary storage) fails. The default
 	// (false) refuses them with 429, so a storage outage can't silently disable brute-force protection.
 	// Both log the error. goauth-only.
 	FailOpen bool
 }
+
+// RateLimitRule is one entry of RateLimitOptions.CustomRules.
+type RateLimitRule struct {
+	Window time.Duration
+	Max    int
+	// Disabled turns rate limiting off for the matching paths (better-auth's `false`).
+	Disabled bool
+}
+
+// Rate limit storages (RateLimitOptions.Storage).
+const (
+	RateLimitStorageMemory    = "memory"
+	RateLimitStorageSecondary = "secondary-storage"
+)
 
 // GoAuthConfig holds top-level options better-auth doesn't have.
 type GoAuthConfig struct {

@@ -98,7 +98,7 @@ func New(ictx *plugins.InitContext) (*Kit, error) {
 		Tx:         ictx.TxManager,
 		Passwords:  authcrypto.NewPasswords(ictx.Config),
 		Store:      ictx.SecondaryStorage,
-		Limiter:    ratelimit.New(ictx.SecondaryStorage).WithFailOpen(ictx.Config.RateLimit.FailOpen),
+		Limiter:    sharedLimiter(ictx),
 		Mail:       bgtask.New(0, ictx.Config.GoAuth.SendEmailTimeout),
 		generateID: ictx.GenerateID,
 	}, nil
@@ -153,10 +153,8 @@ func (k *Kit) Disabled(r Route) bool {
 // Middlewares returns the middleware chain for a route: rate limit → origin/CSRF → session resolution.
 func (k *Kit) Middlewares(r Route) huma.Middlewares {
 	var mws huma.Middlewares
-	// Step 1: better-auth's rate limiter runs first so rejected requests do no work
-	if r.RateLimit != nil {
-		mws = append(mws, k.rateLimit(r.Path, *r.RateLimit))
-	}
+	// Step 1: rate limiting is done by goauth's API-wide limiter (humaadapter.RateLimit), which reads the
+	// route's rule from the operation metadata (routeMetadata); nothing to add here
 	// Step 2: origin / CSRF check for mutating requests
 	if !r.SkipOriginCheck {
 		mws = append(mws, humaadapter.OriginCheck(k.Conf, k.Origins, r.Access == Form || r.FormCSRF))
@@ -194,33 +192,23 @@ func Register[I, O any](k *Kit, api huma.API, r Route, handler func(context.Cont
 // routeMetadata is the operation metadata of a plugin route: raw bodies, and the origin-check opt-out.
 func routeMetadata(r Route) map[string]any {
 	md := map[string]any{types.RawBodyMetaKey: true}
+	// the route's own rate limit rule, read by goauth's API-wide limiter (better-auth's plugin rateLimit)
+	if r.RateLimit != nil {
+		md[ratelimit.MetadataKey] = *r.RateLimit
+	}
 	if r.SkipOriginCheck {
 		md[types.SkipOriginCheckMetaKey] = true
 	}
 	return md
 }
 
-// rateLimit enforces rule per client IP and path when AuthConfig.RateLimit.Enabled is set,
-// answering 429 {"message": "Too many requests. Please try again later."} with X-Retry-After.
-func (k *Kit) rateLimit(path string, rule ratelimit.Rule) func(huma.Context, func(huma.Context)) {
-	return func(ctx huma.Context, next func(huma.Context)) {
-		if !k.Conf.RateLimit.Enabled {
-			next(ctx)
-			return
-		}
-		ip := humaadapter.ClientIP(k.Conf, config.GetHTTPRequest(ctx.Context()))
-		if ip == "" {
-			ip = "unknown"
-		}
-		if ok, retry := k.Limiter.Allow(ctx.Context(), ip+"|"+path, rule); !ok {
-			ctx.SetHeader("X-Retry-After", ratelimit.RetryAfterHeader(retry))
-			ctx.SetHeader("Content-Type", "application/json")
-			ctx.SetStatus(http.StatusTooManyRequests)
-			_, _ = ctx.BodyWriter().Write([]byte(`{"message":"Too many requests. Please try again later."}`))
-			return
-		}
-		next(ctx)
+// sharedLimiter returns goauth's shared limiter, or a new one over secondary storage when the plugin is
+// initialised outside SetupGoAuth (tests).
+func sharedLimiter(ictx *plugins.InitContext) *ratelimit.Limiter {
+	if ictx.RateLimiter != nil {
+		return ictx.RateLimiter
 	}
+	return ratelimit.New(ictx.SecondaryStorage).WithFailOpen(ictx.Config.RateLimit.FailOpen)
 }
 
 // ─── Request helpers ─────────────────────────────────────────────────────────

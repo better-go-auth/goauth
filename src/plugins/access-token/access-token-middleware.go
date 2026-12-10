@@ -2,13 +2,12 @@ package accesstoken
 
 import (
 	"context"
-	"encoding/json"
-	"net/http"
 	"strings"
 	"time"
 
 	humaadapter "github.com/better-go-auth/goauth/src/app/adapters/huma"
 	constant "github.com/better-go-auth/goauth/src/common/consts"
+	"github.com/better-go-auth/goauth/src/common/guarderr"
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/models/dtos"
 	jwttoken "github.com/better-go-auth/goauth/src/plugins/access-token/jwttoken"
@@ -41,12 +40,8 @@ func (p *Plugin) buildMiddleware(authCfg config.AuthConfig) func(ctx huma.Contex
 				if len(bearerOnlySet) > 0 {
 					if op := ctx.Operation(); op != nil && bearerOnlySet[op.OperationID] {
 						if rejectBlocked {
-							ctx.SetStatus(http.StatusUnauthorized)
-							ctx.SetHeader("Content-Type", "application/json")
-							_ = json.NewEncoder(ctx.BodyWriter()).Encode(map[string]any{
-								"code":    "UNAUTHORIZED",
-								"message": "access token not allowed for this operation",
-							})
+							// guarderr sets the challenge header before the status and keeps {code, message}
+							guarderr.Write(ctx, errAccessTokenNotAllowed)
 							return
 						}
 						next(ctx)

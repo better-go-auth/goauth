@@ -211,6 +211,10 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 	if ictx.SecondaryStorage != nil {
 		p.service.SetSecondaryStorage(ictx.SecondaryStorage)
 	}
+	// count in goauth's shared limiter, so RateLimit.Storage decides where the OTP counters live too
+	if ictx.RateLimiter != nil {
+		p.service.SetLimiter(ictx.RateLimiter)
+	}
 	// OTP sign-up runs the user lifecycle hooks like core sign-up
 	p.service.SetHooks(ictx.Hooks)
 

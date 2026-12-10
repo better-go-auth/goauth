@@ -168,6 +168,18 @@ func (opts *AuthConfig) Validate() error {
 		})
 	}
 
+	// validate the rate limit storage and the trusted proxy list up front, so a typo fails at startup
+	switch opts.RateLimit.Storage {
+	case "", RateLimitStorageMemory, RateLimitStorageSecondary:
+	default:
+		return fmt.Errorf("goauth: RateLimit.Storage %q is not supported (use %q or %q)", opts.RateLimit.Storage, RateLimitStorageMemory, RateLimitStorageSecondary)
+	}
+	for _, p := range opts.Advanced.IPAddress.TrustedProxies {
+		if _, err := ParseTrustedProxy(p); err != nil {
+			return fmt.Errorf("goauth: Advanced.IPAddress.TrustedProxies: %w", err)
+		}
+	}
+
 	// 4. Validate the ID format
 	if _, err := opts.Advanced.Database.IDGenerator(); err != nil {
 		return fmt.Errorf("goauth: Advanced.Database.IDFormat: %w", err)

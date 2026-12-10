@@ -5,6 +5,7 @@ import (
 
 	sessionsvc "github.com/better-go-auth/goauth/src/app/services/session"
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
+	"github.com/better-go-auth/goauth/src/common/guarderr"
 	"github.com/better-go-auth/goauth/src/common/types"
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/models/dtos"
@@ -61,12 +62,14 @@ func SecurityMiddleware(conf config.AuthConfig, mgr *sessionsvc.Manager, cm *coo
 		// 2. Enforce fresh login window (Session.FreshAge) for listed operations
 		if opID != "" && mgr != nil && freshSet[opID] {
 			sw := resolveContextOrCookieSession(ctx, mgr, cm)
+			// RequireFreshOps also guards host operations, so rejections use guarderr (challenge header,
+			// the route's error format)
 			if sw == nil {
-				writeError(ctx, autherr.ErrUnauthorized)
+				guarderr.Write(ctx, autherr.ErrUnauthorized)
 				return
 			}
 			if !mgr.IsFresh(sw) {
-				writeError(ctx, autherr.ErrSessionNotFresh)
+				guarderr.Write(ctx, autherr.ErrSessionNotFresh)
 				return
 			}
 		}

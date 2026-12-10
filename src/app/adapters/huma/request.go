@@ -2,7 +2,6 @@ package humaadapter
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	svcint "github.com/better-go-auth/goauth/src/app/services/interfaces"
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
 	"github.com/better-go-auth/goauth/src/config"
+	"github.com/better-go-auth/goauth/src/providers/clientip"
 	"github.com/better-go-auth/goauth/src/providers/origin"
 	"github.com/danielgtaylor/huma/v2"
 )
@@ -62,7 +62,9 @@ func SessionMeta(conf config.AuthConfig, ctx context.Context) svcint.Meta {
 	return svcint.Meta{IPAddress: ClientIP(conf, req), UserAgent: req.Header.Get("User-Agent")}
 }
 
-// ClientIP resolves the client IP following Advanced.IPAddress (exported for plugins and rate limiting).
+// ClientIP resolves the client IP following Advanced.IPAddress (exported for plugins and rate limiting):
+// the configured headers in order (default x-forwarded-for) read past Advanced.IPAddress.TrustedProxies,
+// else the connection address. DisableTracking returns "".
 func ClientIP(conf config.AuthConfig, req *http.Request) string {
 	if req == nil {
 		return ""
@@ -71,24 +73,10 @@ func ClientIP(conf config.AuthConfig, req *http.Request) string {
 	if ipConf.DisableTracking {
 		return ""
 	}
-	headers := ipConf.Headers
-	if len(headers) == 0 {
-		headers = []string{"x-forwarded-for"}
-	}
-	for _, name := range headers {
-		first, _, _ := strings.Cut(req.Header.Get(name), ",")
-		if ip := net.ParseIP(strings.TrimSpace(first)); ip != nil {
-			return ip.String()
-		}
-	}
-	host, _, err := net.SplitHostPort(req.RemoteAddr)
-	if err != nil {
-		host = req.RemoteAddr
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.String()
-	}
-	return ""
+	return clientip.Resolve(req, clientip.Options{
+		Headers:        ipConf.Headers,
+		TrustedProxies: clientip.ParsePrefixes(ipConf.TrustedProxies),
+	})
 }
 
 // originCheck is better-auth's originCheckMiddleware for mutating requests: requests carrying cookies must

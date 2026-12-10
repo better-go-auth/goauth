@@ -9,12 +9,14 @@ import (
 
 	"github.com/better-go-auth/goauth/src/app/repository/repo_interfaces"
 	"github.com/better-go-auth/goauth/src/common/interfaces"
+
 	// "github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/common/middleware"
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/models/migration"
 	"github.com/better-go-auth/goauth/src/providers/authenticator"
 	"github.com/better-go-auth/goauth/src/providers/cookies"
+	"github.com/better-go-auth/goauth/src/providers/ratelimit"
 	sec_storage "github.com/better-go-auth/goauth/src/providers/sec-storage"
 	"github.com/better-go-auth/goauth/src/storage"
 	"github.com/danielgtaylor/huma/v2"
@@ -40,6 +42,9 @@ type InitContext struct {
 	Authenticator    authenticator.AuthenticateFunc
 	Hooks            HookRegistry
 	SecondaryStorage sec_storage.SecondaryStorage
+	// RateLimiter is goauth's shared rate limiter (RateLimit.Storage: secondary storage or memory). Plugins
+	// with their own counters (e.g. email-otp per address) use it so every counter lives in one store.
+	RateLimiter *ratelimit.Limiter
 	// Store is GoAuthOptions.Store (nil when goauth runs on Repositories only). Plugins that own tables take
 	// their repository from it through the provider interface of their repository package, e.g.
 	// ictx.Store.(twofactorrepo.Provider).

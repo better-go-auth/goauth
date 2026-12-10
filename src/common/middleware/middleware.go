@@ -2,10 +2,10 @@ package middleware
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 
 	"github.com/better-go-auth/goauth/src/common/consts"
+	"github.com/better-go-auth/goauth/src/common/guarderr"
 
 	autherr "github.com/better-go-auth/goauth/src/common/autherr"
 	"github.com/better-go-auth/goauth/src/models/enums"
@@ -44,13 +44,10 @@ func NewAuthMiddleware(revocation RevocationStore, roles DynamicRoleResolver) *A
 // WithSessions enables session-token authentication for cookie and bearer clients.
 func (m *AuthMiddleware) WithSessions(r SessionClaimsResolver) { m.sessions = r }
 
+// writeAuthError rejects the request through guarderr: headers before the status, a WWW-Authenticate
+// challenge, and the route's error format (better-auth's on goauth routes, the host's on host routes).
 func writeAuthError(ctx huma.Context, err *autherr.AuthError) {
-	if err == nil {
-		err = autherr.ErrUnauthorized
-	}
-	ctx.SetStatus(err.StatusCode)
-	ctx.SetHeader("Content-Type", "application/json")
-	_ = json.NewEncoder(ctx.BodyWriter()).Encode(err)
+	guarderr.Write(ctx, err)
 }
 
 func claimsFromCtx(ctx huma.Context) (token.CustomClaims, bool) {

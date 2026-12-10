@@ -1,10 +1,13 @@
 package config
 
 import (
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
 
+	"github.com/better-go-auth/goauth/src/common/guarderr"
+	"github.com/better-go-auth/goauth/src/providers/clientip"
 	"github.com/better-go-auth/goauth/src/providers/idgen"
 )
 
@@ -106,6 +109,24 @@ type AdvancedGoAuth struct {
 	// the {code, message} body and an X-Request-Id header. Default false: the body is better-auth's
 	// {code, message}; the cause and the request ID are only logged.
 	ErrorRequestID bool
+	// Challenge configures the WWW-Authenticate header goauth's guard middlewares (Authenticate, Authorize,
+	// Resolver.Require, the org guards) send with 401, and with 403 for bearer requests.
+	Challenge AuthChallenge
+	// GuardErrorWriter replaces the body of every guard rejection (401 / 403 from goauth's guard
+	// middlewares). Nil: goauth routes answer better-auth's {code, message} and host routes the host's
+	// Huma error format (huma.NewErrorWithContext). Process-wide, like OverrideHumaErrors.
+	GuardErrorWriter guarderr.WriteFunc
+}
+
+// AuthChallenge configures the WWW-Authenticate challenge of guard rejections (RFC 6750 / RFC 9728).
+type AuthChallenge struct {
+	// Disable leaves the WWW-Authenticate header out.
+	Disable bool
+	// Realm adds realm="<Realm>".
+	Realm string
+	// ResourceMetadata adds resource_metadata="<url>", the RFC 9728 protected resource metadata URL that
+	// OAuth and MCP clients read to find the authorization server.
+	ResourceMetadata string
 }
 
 type CrossSubDomainCookies struct {
@@ -115,11 +136,18 @@ type CrossSubDomainCookies struct {
 }
 
 type IPAddress struct {
-	// Headers are checked in order to resolve the client IP.
+	// Headers are checked in order to resolve the client IP (default x-forwarded-for). The leftmost value of
+	// a forwarded list is client-supplied and spoofable, so without TrustedProxies only a header holding a
+	// single address is used; otherwise the connection address is.
 	Headers         []string
 	DisableTracking bool
-	// IPv6Subnet groups IPv6 addresses by prefix length (default 64).
+	// IPv6Subnet groups IPv6 addresses by prefix length for rate limiting (default 64).
 	IPv6Subnet int
+	// TrustedProxies lists the proxies (IPs or CIDR ranges) in front of the app, like better-auth's
+	// trustedProxies. With it, the forwarded list is read from the right, skipping trusted hops, and the
+	// first untrusted address is the client; the headers are ignored when the connection itself does not
+	// come from a trusted proxy.
+	TrustedProxies []string
 }
 
 // SecureCookies reports whether auth cookies must carry the Secure flag.
@@ -159,3 +187,6 @@ func (opts *AuthConfig) CookieDomainCached() string {
 	}
 	return opts.CookieDomain()
 }
+
+// ParseTrustedProxy parses one Advanced.IPAddress.TrustedProxies entry (an IP or a CIDR range).
+func ParseTrustedProxy(s string) (netip.Prefix, error) { return clientip.ParsePrefix(s) }

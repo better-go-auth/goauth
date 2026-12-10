@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/better-go-auth/goauth/src/example/internal/exkit"
@@ -33,11 +34,14 @@ func hasPermission(t *testing.T, c *exkit.Client, resource, action string) bool 
 	return res.Success
 }
 
-// mustForbidden fails unless r is goauth's 403 FORBIDDEN error.
+// mustForbidden fails unless r is a 403 Forbidden. goauth routes answer better-auth's {"code":"FORBIDDEN"};
+// the project routes belong to the host, so goauth's guard answers there in the host's Huma error format
+// (problem+json with "title":"Forbidden").
 func mustForbidden(t *testing.T, what string, r *exkit.Response) {
 	t.Helper()
-	if r.Status != http.StatusForbidden || r.ErrorCode() != "FORBIDDEN" {
-		t.Fatalf("%s: status %d (%s), want 403 FORBIDDEN", what, r.Status, r.Body)
+	hostForbidden := strings.Contains(string(r.Body), `"title":"Forbidden"`)
+	if r.Status != http.StatusForbidden || (r.ErrorCode() != "FORBIDDEN" && !hostForbidden) {
+		t.Fatalf("%s: status %d (%s), want 403 Forbidden", what, r.Status, r.Body)
 	}
 }
 

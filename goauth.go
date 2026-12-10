@@ -13,6 +13,7 @@ import (
 	authsvc "github.com/better-go-auth/goauth/src/app/services/auth"
 	sessionsvc "github.com/better-go-auth/goauth/src/app/services/session"
 	"github.com/better-go-auth/goauth/src/common/autherr"
+	"github.com/better-go-auth/goauth/src/common/guarderr"
 	"github.com/better-go-auth/goauth/src/common/interfaces"
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/models/dtos"
@@ -126,11 +127,27 @@ func SetupGoAuth(ctx context.Context, api huma.API, opts GoAuthOptions) (*GoAuth
 	if opts.Advanced.GoAuth.OverrideHumaErrors {
 		types.InstallGlobalErrorOverride()
 	}
+	// guard rejections (401 / 403 from Authenticate, Authorize, Resolver.Require, ...): WWW-Authenticate
+	// challenge and an optional host writer, process-wide like the error override above
+	guarderr.Configure(guarderr.Options{
+		DisableChallenge: opts.Advanced.GoAuth.Challenge.Disable,
+		Realm:            opts.Advanced.GoAuth.Challenge.Realm,
+		ResourceMetadata: opts.Advanced.GoAuth.Challenge.ResourceMetadata,
+		Write:            opts.Advanced.GoAuth.GuardErrorWriter,
+	})
 	// every route goauth and its plugins register is marked so its errors use the goauth format
 	api = types.WrapAPI(api)
 	// store the *http.Request in ctx for every goauth and plugin route registered below, so plugin handlers
 	// get the client IP / user agent for new sessions and user callbacks receive the request
 	api.UseMiddleware(humaadapter.RequestContext())
+	// better-auth's rate limiter wraps every goauth and plugin route (core sign-in/sign-up included); it runs
+	// right after the request is stored so refused requests do no other work. RateLimit.Storage picks the
+	// counter store: secondary storage (shared across instances) when configured, else process memory.
+	rateLimiter, err := humaadapter.NewRateLimiter(opts.AuthConfig, opts.SecondaryStorage)
+	if err != nil {
+		return nil, err
+	}
+	api.UseMiddleware(humaadapter.RateLimit(opts.AuthConfig, rateLimiter))
 
 	if opts.Store == nil && opts.Repositories == nil {
 		return nil, errors.New("goauth: either Store (storage.Store) or Repositories (repo_interfaces.IAuthRepos) must be provided")
@@ -252,6 +269,7 @@ func SetupGoAuth(ctx context.Context, api huma.API, opts GoAuthOptions) (*GoAuth
 		Authenticator:    authenticate,
 		Hooks:            hooks,
 		SecondaryStorage: opts.SecondaryStorage,
+		RateLimiter:      rateLimiter,
 		Store:            opts.Store,
 		CookieManager:    cookieMgr,
 		GenerateID:       generateID,
