@@ -330,3 +330,6 @@ goauth
 *.yaml
 # built example binary (go build ./src/example)
 /example
+
+# Node dependencies (compat client tests)
+node_modules
