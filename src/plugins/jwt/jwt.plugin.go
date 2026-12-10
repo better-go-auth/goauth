@@ -222,15 +222,17 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 	}
 	p.config.Jwks.KeyPairConfig = kp
 
-	if p.db == nil && ictx.DB != nil {
-		p.db = ictx.DB
-	}
-
 	if p.repo == nil {
-		if p.db == nil {
-			return fmt.Errorf("jwt plugin: *gorm.DB is required to create jwks repository")
+		switch provider, ok := ictx.Store.(repository.Provider); {
+		case p.db != nil:
+			// an explicit WithDB wins over the storage backend
+			p.repo = repository.NewGormJwksRepo(p.db)
+		case ok:
+			// the storage backend provides the repository when it supports the jwks table
+			p.repo = provider.JwksRepo()
+		default:
+			return fmt.Errorf("jwt plugin: a storage backend that provides the jwks table (GoAuthOptions.Store), WithRepo or WithDB is required")
 		}
-		p.repo = repository.NewGormJwksRepo(p.db)
 	}
 
 	secret := ictx.Config.Secret

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -67,7 +68,7 @@ func newPlugins(t *testing.T, db *gorm.DB) []plugin.Plugin {
 func options(t *testing.T, db *gorm.DB, mutate func(*loc_conf.GoAuthConfig)) bettergoauth.GoAuthOptions {
 	t.Helper()
 	opts := bettergoauth.GoAuthOptions{
-		Conn: db,
+		Store: gormstore.New(db),
 		AuthConfig: loc_conf.AuthConfig{
 			BaseURL: "http://localhost:8080",
 			Secret:  testSecret,
@@ -101,7 +102,7 @@ func boot(t *testing.T, opts bettergoauth.GoAuthOptions) *env {
 	if err != nil {
 		t.Fatalf("SetupGoAuth: %v", err)
 	}
-	return &env{DB: opts.Conn, Auth: g, Mux: mux}
+	return &env{DB: opts.Store.(*gormstore.Store).DB(), Auth: g, Mux: mux}
 }
 
 // do sends a JSON request and returns the recorded response.

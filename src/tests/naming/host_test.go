@@ -2,6 +2,7 @@ package naming_test
 
 import (
 	"context"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"strings"
 	"testing"
 
@@ -101,14 +102,14 @@ func TestHostStructNamedUser(t *testing.T) {
 	})
 }
 
-// TestHostUserCollidesUnderGORMNaming: under the GORM preset both would live on "users"; HostModels reports it
+// TestHostUserCollidesUnderGORMNaming: under the GORM preset both would live on "users"; gormstore.WithHostModels reports it
 // and a TableNames override resolves it.
 func TestHostUserCollidesUnderGORMNaming(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, d dialect) {
 		// Step 1: collision is an error
 		db := openDB(t, d, nil)
 		opts := options(t, db, func(g *loc_conf.GoAuthConfig) { g.UseGORMNaming() })
-		opts.HostModels = []any{&User{}}
+		opts.Store = gormstore.New(db, gormstore.WithHostModels(&User{}))
 		_, err := bettergoauth.SetupGoAuth(context.Background(), mustAPI(), opts)
 		if err == nil || !strings.Contains(err.Error(), `"users"`) {
 			t.Fatalf("want a table collision error, got %v", err)
@@ -119,7 +120,7 @@ func TestHostUserCollidesUnderGORMNaming(t *testing.T) {
 			g.UseGORMNaming()
 			g.TableNames = map[string]string{"user": "auth_users"}
 		})
-		opts2.HostModels = []any{&User{}}
+		opts2.Store = gormstore.New(db2, gormstore.WithHostModels(&User{}))
 		e := boot(t, opts2)
 		if err := db2.AutoMigrate(&User{}); err != nil {
 			t.Fatal(err)
@@ -129,12 +130,12 @@ func TestHostUserCollidesUnderGORMNaming(t *testing.T) {
 }
 
 // TestHostNamerSingular: a host with SingularTable puts its User on "user": the default preset collides and
-// HostModels says so.
+// gormstore.WithHostModels says so.
 func TestHostNamerSingular(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, d dialect) {
 		db := openDB(t, d, schema.NamingStrategy{SingularTable: true})
 		opts := options(t, db, nil)
-		opts.HostModels = []any{&User{}}
+		opts.Store = gormstore.New(db, gormstore.WithHostModels(&User{}))
 		if _, err := bettergoauth.SetupGoAuth(context.Background(), mustAPI(), opts); err == nil || !strings.Contains(err.Error(), `"user"`) {
 			t.Fatalf("want a collision error, got %v", err)
 		}

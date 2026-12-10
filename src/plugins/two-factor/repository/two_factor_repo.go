@@ -28,6 +28,12 @@ type ITwoFactorRepo interface {
 	SwapBackupCodes(ctx context.Context, id, old, updated string) (bool, error)
 }
 
+// Provider is implemented by storage backends (storage.Store) that can store the twoFactor table. The
+// two-factor plugin takes its repository from GoAuthOptions.Store through it unless WithRepo is used.
+type Provider interface {
+	TwoFactorRepo() ITwoFactorRepo
+}
+
 type gormRepo struct {
 	db       *gorm.DB
 	migrator migration.IMigrator

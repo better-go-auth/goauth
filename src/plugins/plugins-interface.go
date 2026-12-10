@@ -16,8 +16,8 @@ import (
 	"github.com/better-go-auth/goauth/src/providers/authenticator"
 	"github.com/better-go-auth/goauth/src/providers/cookies"
 	sec_storage "github.com/better-go-auth/goauth/src/providers/sec-storage"
+	"github.com/better-go-auth/goauth/src/storage"
 	"github.com/danielgtaylor/huma/v2"
-	"gorm.io/gorm"
 )
 
 // InitContext carries runtime dependencies and configuration passed to plugins during initialization.
@@ -40,12 +40,15 @@ type InitContext struct {
 	Authenticator    authenticator.AuthenticateFunc
 	Hooks            HookRegistry
 	SecondaryStorage sec_storage.SecondaryStorage
-	DB               *gorm.DB
-	CookieManager    *cookies.Manager
-	GenerateID       func() string
+	// Store is GoAuthOptions.Store (nil when goauth runs on Repositories only). Plugins that own tables take
+	// their repository from it through the provider interface of their repository package, e.g.
+	// ictx.Store.(twofactorrepo.Provider).
+	Store         storage.Store
+	CookieManager *cookies.Manager
+	GenerateID    func() string
 
 	// Extras is intentionally disabled. We do not use this field; all
-	// dependencies are provided via the typed fields above (DB,
+	// dependencies are provided via the typed fields above (Store,
 	// CookieManager, SecondaryStorage, SessionManager, etc.).
 	// Only re-enable with explicit justification and a typed alternative
 	// if a genuine need arises that cannot be modelled otherwise.

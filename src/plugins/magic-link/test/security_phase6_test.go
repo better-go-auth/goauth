@@ -41,7 +41,7 @@ func TestMagicLinkVerify_FailedVerifiedUpdateIsNotClaimedLocally(t *testing.T) {
 			var extra []compattest.Option
 			if tc.failUpdate {
 				extra = append(extra, compattest.Option(func(o *goauth.GoAuthOptions) {
-					o.Repositories = failVerifiedRepos{gormauth.NewAuthRepos(o.Conn)}
+					o.Repositories = failVerifiedRepos{gormauth.NewAuthRepos(compattest.DB(*o))}
 				}))
 			}
 			e := newEnv(t, mlconfig.MagicLinkConfig{}, nil, extra...)

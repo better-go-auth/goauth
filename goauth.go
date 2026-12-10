@@ -8,26 +8,22 @@ import (
 	"time"
 
 	humaadapter "github.com/better-go-auth/goauth/src/app/adapters/huma"
-	"github.com/better-go-auth/goauth/src/app/repository/gormauth"
 	"github.com/better-go-auth/goauth/src/app/repository/repo_interfaces"
 	"github.com/better-go-auth/goauth/src/app/repository/verifycleanup"
 	authsvc "github.com/better-go-auth/goauth/src/app/services/auth"
 	sessionsvc "github.com/better-go-auth/goauth/src/app/services/session"
 	"github.com/better-go-auth/goauth/src/common/autherr"
-	"github.com/better-go-auth/goauth/src/common/gormutil"
 	"github.com/better-go-auth/goauth/src/common/interfaces"
-	"github.com/better-go-auth/goauth/src/common/naming"
 	"github.com/better-go-auth/goauth/src/config"
 	"github.com/better-go-auth/goauth/src/models/dtos"
 	"github.com/better-go-auth/goauth/src/models/migration"
-	core_migration "github.com/better-go-auth/goauth/src/models/migration/core-migration"
 	plugin "github.com/better-go-auth/goauth/src/plugins"
 	"github.com/better-go-auth/goauth/src/providers/authenticator"
 	"github.com/better-go-auth/goauth/src/providers/cookies"
 	"github.com/better-go-auth/goauth/src/providers/idgen"
 	"github.com/better-go-auth/goauth/src/providers/origin"
 	sec_storage "github.com/better-go-auth/goauth/src/providers/sec-storage"
-	"gorm.io/gorm"
+	"github.com/better-go-auth/goauth/src/storage"
 
 	"github.com/better-go-auth/goauth/src/common/middleware"
 	"github.com/better-go-auth/goauth/src/common/types"
@@ -73,16 +69,18 @@ func (g *GoAuth) Cookies() *cookies.Manager                          { return g.
 
 type GoAuthOptions struct {
 	config.AuthConfig
-	Conn             *gorm.DB
-	Repositories     repo_interfaces.IAuthRepos
-	Migrator         migration.IMigrator
+	// Store is the storage backend goauth runs on (e.g. gormstore.New(db) for GORM). It provides the core
+	// repositories, the transaction manager, the core migrator and the repositories of table-owning plugins.
+	// Either Store or Repositories must be set.
+	Store storage.Store
+	// Repositories replaces the Store's core repositories (or runs goauth without a Store at all).
+	Repositories repo_interfaces.IAuthRepos
+	// Migrator replaces the Store's core migrator.
+	Migrator migration.IMigrator
+	// TxManager replaces the Store's transaction manager.
 	TxManager        interfaces.ITransactionManager
 	SecondaryStorage sec_storage.SecondaryStorage
 	Plugins          []plugin.Plugin
-	// HostModels optionally lists the host application's own GORM models (pointers). SetupGoAuth and Namer
-	// fail when one of them maps to a table that belongs to goauth (e.g. a host User on the "user" table
-	// under SingularTable naming), so a collision is reported at start-up instead of corrupting data.
-	HostModels []any
 }
 
 // Plugin returns the registered plugin by ID, or nil if not found.
@@ -134,23 +132,8 @@ func SetupGoAuth(ctx context.Context, api huma.API, opts GoAuthOptions) (*GoAuth
 	// get the client IP / user agent for new sessions and user callbacks receive the request
 	api.UseMiddleware(humaadapter.RequestContext())
 
-	if opts.Conn != nil {
-		// goauth wraps the host's NamingStrategy instead of replacing it: host models keep the host's names,
-		// goauth's models get theirs from the configured preset. This must happen before the host (or goauth)
-		// parses any goauth model on this *gorm.DB, because GORM caches each model's schema per database.
-		namer, err := naming.Install(opts.Conn, opts.GoAuth.NamingConfig())
-		if err != nil {
-			return nil, err
-		}
-		// refuse two goauth models on one table and host models on a goauth table
-		if err := checkTables(namer, Models(opts.Plugins...), opts.HostModels); err != nil {
-			return nil, err
-		}
-		gormutil.RegisterCallbacks(opts.Conn)
-	}
-
-	if opts.Conn == nil && opts.Repositories == nil {
-		return nil, errors.New("goauth: either Conn (*gorm.DB) or Repositories (repo_interfaces.IAuthRepos) must be provided")
+	if opts.Store == nil && opts.Repositories == nil {
+		return nil, errors.New("goauth: either Store (storage.Store) or Repositories (repo_interfaces.IAuthRepos) must be provided")
 	}
 
 	// 0. Resolve the ID generator (Advanced.Database.GenerateID, else IDFormat; default better-auth's random
@@ -163,11 +146,23 @@ func SetupGoAuth(ctx context.Context, api huma.API, opts GoAuthOptions) (*GoAuth
 	// config: Advanced.GoAuth.ErrorRequestID shows the request ID of internal errors to clients
 	autherr.SetExposeRequestID(opts.Advanced.GoAuth.ErrorRequestID)
 
-	// 1. Resolve Repositories
-	repoOpts := []gormauth.RepoOption{gormauth.WithGenerateID(generateID)}
+	// 0b. Bind the storage backend before anything touches the database: it prepares the connection for the
+	// configured naming and the installed models (e.g. gormstore installs goauth's table names and checks
+	// table collisions) and builds the core repositories, transaction manager and migrator.
+	if opts.Store != nil {
+		env := storage.Env{Config: opts.AuthConfig, Models: Models(opts.Plugins...), GenerateID: generateID}
+		if err := opts.Store.Bind(ctx, env); err != nil {
+			return nil, err
+		}
+	}
+
+	// 1. Resolve Repositories (explicit Repositories win over the Store's)
 	repos := opts.Repositories
-	if repos == nil && opts.Conn != nil {
-		repos = gormauth.NewAuthRepos(opts.Conn, repoOpts...)
+	if repos == nil && opts.Store != nil {
+		repos = opts.Store.Repositories()
+	}
+	if repos == nil {
+		return nil, errors.New("goauth: the storage backend returned no repositories")
 	}
 	// delete expired verifications whenever one is read, like better-auth (opt out with Verification.DisableCleanup)
 	if !opts.Verification.DisableCleanup {
@@ -178,14 +173,17 @@ func SetupGoAuth(ctx context.Context, api huma.API, opts GoAuthOptions) (*GoAuth
 	// migrator (or opts.Migrator) and later every plugin migrator, MigrateVerify only checks that the tables
 	// and columns exist (the host owns the DDL), MigrateOff does nothing.
 	autoMigrate := opts.GoAuth.Migration == config.MigrateAuto
-	if opts.GoAuth.Migration == config.MigrateVerify && opts.Conn != nil {
-		if err := verifySchema(opts.Conn, Models(opts.Plugins...)); err != nil {
-			return nil, err
+	if opts.GoAuth.Migration == config.MigrateVerify {
+		// only backends that can inspect their schema verify it
+		if v, ok := opts.Store.(storage.SchemaVerifier); ok {
+			if err := v.VerifySchema(ctx); err != nil {
+				return nil, err
+			}
 		}
 	}
 	migrator := opts.Migrator
-	if migrator == nil && opts.Conn != nil {
-		migrator = core_migration.NewGORMAdminMigrator(opts.Conn)
+	if migrator == nil && opts.Store != nil {
+		migrator = opts.Store.Migrator()
 	}
 	if migrator != nil && autoMigrate {
 		if err := migrator.Migrate(ctx); err != nil {
@@ -195,8 +193,8 @@ func SetupGoAuth(ctx context.Context, api huma.API, opts GoAuthOptions) (*GoAuth
 
 	// 3. Resolve Transaction Manager
 	txManager := opts.TxManager
-	if txManager == nil && opts.Conn != nil {
-		txManager = gormutil.NewGormTxManager(opts.Conn)
+	if txManager == nil && opts.Store != nil {
+		txManager = opts.Store.TxManager()
 	}
 
 	//=======================  Middlewares ==============================================|
@@ -208,10 +206,10 @@ func SetupGoAuth(ctx context.Context, api huma.API, opts GoAuthOptions) (*GoAuth
 
 	//====================       ! End of middleware ! ===============================|
 	//                                                                                |
-	//================================================================================
+	//================================================================================|
 
 	// initialize the provider
-	providerService := providers.NewProvider(opts.Conn, opts.SecondaryStorage, mdlWare, txManager)
+	providerService := providers.NewProvider(opts.SecondaryStorage, mdlWare, txManager)
 
 	// Initialize lifecycle hooks
 	hooks := plugin.NewHookRegistry()
@@ -254,7 +252,7 @@ func SetupGoAuth(ctx context.Context, api huma.API, opts GoAuthOptions) (*GoAuth
 		Authenticator:    authenticate,
 		Hooks:            hooks,
 		SecondaryStorage: opts.SecondaryStorage,
-		DB:               opts.Conn,
+		Store:            opts.Store,
 		CookieManager:    cookieMgr,
 		GenerateID:       generateID,
 	}

@@ -2,6 +2,7 @@ package org_test
 
 import (
 	"context"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"net/http"
 	"testing"
 
@@ -46,7 +47,7 @@ func setupTeamsEnvWithDB(t *testing.T, db *gorm.DB, cfg orgconfig.OrgConfig) (*h
 	store := sec_storage.New()
 
 	auth, err := goauth.SetupGoAuth(context.Background(), api, goauth.GoAuthOptions{
-		Conn:             db,
+		Store:            gormstore.New(db),
 		SecondaryStorage: store,
 		AuthConfig: loc_conf.AuthConfig{
 			BaseURL:        "http://localhost:3000",

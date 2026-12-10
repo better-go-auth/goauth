@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -79,7 +80,15 @@ func WithAccessTokenConfig(cfg accesstokenconfig.AccessTokenConfig) Option {
 
 // WithDB configures a custom *gorm.DB connection (e.g. Postgres or shared SQLite).
 func WithDB(db *gorm.DB) Option {
-	return func(o *goauth.GoAuthOptions) { o.Conn = db }
+	return func(o *goauth.GoAuthOptions) { o.Store = gormstore.New(db) }
+}
+
+// DB returns the *gorm.DB of options whose Store is a gormstore.Store (nil otherwise).
+func DB(o goauth.GoAuthOptions) *gorm.DB {
+	if gs, ok := o.Store.(*gormstore.Store); ok {
+		return gs.DB()
+	}
+	return nil
 }
 
 // NewServer starts goauth on sqlite (or TEST_DATABASE_URL) + in-memory secondary storage; it is closed on test cleanup.
@@ -128,7 +137,7 @@ func NewServer(t testing.TB, opts ...Option) *Server {
 	compatAtCfg := accesstokenconfig.DefaultAccessTokenConfig()
 	compatAtCfg.AutoRegisterMiddleware = true
 	o := goauth.GoAuthOptions{
-		Conn:             db,
+		Store:            gormstore.New(db),
 		SecondaryStorage: store,
 		Plugins:          []plugin.Plugin{accesstoken.New(compatAtCfg)},
 		AuthConfig: config.AuthConfig{
@@ -141,7 +150,7 @@ func NewServer(t testing.TB, opts ...Option) *Server {
 	for _, opt := range opts {
 		opt(&o)
 	}
-	db = o.Conn
+	db = DB(o)
 
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("goauth compat", "test"))

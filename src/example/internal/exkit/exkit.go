@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"log"
 	"net/http"
 	"os"
@@ -108,7 +109,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("goauth example", "1.0.0"))
 	a, err := goauth.SetupGoAuth(ctx, api, goauth.GoAuthOptions{
-		Conn:             opts.DB,
+		Store:            gormstore.New(opts.DB),
 		SecondaryStorage: store,
 		AuthConfig:       authCfg,
 		Plugins:          opts.Plugins,

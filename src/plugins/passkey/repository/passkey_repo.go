@@ -29,6 +29,12 @@ type IPasskeyRepo interface {
 	DeleteByUser(ctx context.Context, userID string) error
 }
 
+// Provider is implemented by storage backends (storage.Store) that can store the passkey table. The
+// passkey plugin takes its repository from GoAuthOptions.Store through it unless WithRepository is used.
+type Provider interface {
+	PasskeyRepo() IPasskeyRepo
+}
+
 type gormPasskeyRepo struct {
 	db       *gorm.DB
 	migrator migration.IMigrator

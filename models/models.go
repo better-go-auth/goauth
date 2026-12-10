@@ -8,8 +8,8 @@
 //	}
 //
 // The aliases are the real types, so Preload, Joins and foreign keys work on the same *gorm.DB. Table and column
-// names follow the naming configuration (see goauth.Namer and the GoAuth.Naming option); call SetupGoAuth (or
-// goauth.Namer) before the host parses these models on a database.
+// names follow the naming configuration (see gormstore.Namer and the GoAuth.Naming option); call SetupGoAuth (or
+// gormstore.Namer) before the host parses these models on a database.
 //
 // Prefer reading goauth's rows through GORM and writing them through goauth's API, so hooks, the session
 // cache and session revocation run.

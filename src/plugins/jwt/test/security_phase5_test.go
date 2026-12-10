@@ -5,6 +5,7 @@ package jwttest
 
 import (
 	"context"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -97,7 +98,7 @@ func TestJWTPlugin_WrappedSessionManagerDoesNotPanic(t *testing.T) {
 
 	token := idgen.GenerateToken()
 	p := jwtplugin.New(jwtconfig.DefaultConfig(), jwtplugin.WithDB(db))
-	if err := p.Init(&plugins.InitContext{Api: api, Config: cfg, DB: db, SessionManager: wrappedSessions{token: token}}); err != nil {
+	if err := p.Init(&plugins.InitContext{Api: api, Config: cfg, Store: gormstore.New(db), SessionManager: wrappedSessions{token: token}}); err != nil {
 		t.Fatalf("Init: %v", err)
 	}
 	cm := cookies.New(cfg)

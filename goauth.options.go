@@ -11,8 +11,8 @@ func (opts *GoAuthOptions) SetDefaults() {
 
 // Validate verifies that required options are present and valid.
 func (opts *GoAuthOptions) Validate() error {
-	if opts.Conn == nil && opts.Repositories == nil {
-		return errors.New("goauth: either database connection (Conn) or Repositories must be provided")
+	if opts.Store == nil && opts.Repositories == nil {
+		return errors.New("goauth: either a storage backend (Store) or Repositories must be provided")
 	}
 
 	if err := validateMigrationMode(opts.GoAuth.Migration); err != nil {

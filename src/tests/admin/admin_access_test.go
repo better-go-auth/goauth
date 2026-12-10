@@ -3,6 +3,7 @@ package admin_test
 import (
 	"context"
 	"encoding/json"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -38,7 +39,7 @@ func setupAdminAccessEnv(t *testing.T, opts ...admin.Option) *helpers.TestEnv {
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("Admin Access Test API", "1.0.0"))
 	auth, err := goauth.SetupGoAuth(context.Background(), api, goauth.GoAuthOptions{
-		Conn:             db,
+		Store:            gormstore.New(db),
 		SecondaryStorage: sec_storage.New(),
 		AuthConfig: loc_conf.AuthConfig{
 			BaseURL:        "http://localhost:3000",

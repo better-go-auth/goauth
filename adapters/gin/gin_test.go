@@ -3,6 +3,7 @@ package ginadapter_test
 import (
 	"context"
 	"fmt"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -68,7 +69,7 @@ func TestGinAdapter_SetupGoAuth(t *testing.T) {
 			Secret:   "adapter-test-secret-32-bytes-long!!",
 			BasePath: "/api/auth",
 		},
-		Conn:    db,
+		Store:   gormstore.New(db),
 		Plugins: []plugin.Plugin{bearer.New(bearerconfig.DefaultConfig())},
 	})
 	require.NoError(t, err)

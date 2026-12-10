@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"context"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"net/http"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func TestSetupGoAuth_ValidationAndDefaults(t *testing.T) {
 		t.Setenv(config.NextBaseURLEnvVar, "")
 		env := helpers.SetupTestEnv(t, true)
 		opts := bettergoauth.GoAuthOptions{
-			Conn: env.DB,
+			Store: gormstore.New(env.DB),
 			AuthConfig: config.AuthConfig{
 				Secret: "secret-12345678901234567890123456789012",
 			},
@@ -64,7 +65,7 @@ func TestSetupGoAuth_ValidationAndDefaults(t *testing.T) {
 		t.Setenv("NODE_ENV", "production")
 		env := helpers.SetupTestEnv(t, true)
 		opts := bettergoauth.GoAuthOptions{
-			Conn: env.DB,
+			Store: gormstore.New(env.DB),
 			AuthConfig: config.AuthConfig{
 				BaseURL: "http://localhost:3000",
 			},
@@ -80,7 +81,7 @@ func TestSetupGoAuth_ValidationAndDefaults(t *testing.T) {
 		t.Setenv(config.AuthSecretEnvVar, "")
 		env := helpers.SetupTestEnv(t, true)
 		opts := bettergoauth.GoAuthOptions{
-			Conn: env.DB,
+			Store: gormstore.New(env.DB),
 			AuthConfig: config.AuthConfig{
 				BaseURL:  "http://localhost:3000",
 				Advanced: config.Advanced{GoAuth: config.AdvancedGoAuth{RequireSecret: true}},

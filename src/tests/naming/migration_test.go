@@ -2,6 +2,7 @@ package naming_test
 
 import (
 	"context"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"strings"
 	"testing"
 
@@ -15,7 +16,7 @@ import (
 // hostMigrate is what a host that owns the DDL does: configure naming, then AutoMigrate goauth's models.
 func hostMigrate(t *testing.T, db *gorm.DB, opts bettergoauth.GoAuthOptions) {
 	t.Helper()
-	ns, err := bettergoauth.Namer(nil, opts)
+	ns, err := gormstore.Namer(nil, opts.AuthConfig, bettergoauth.Models(opts.Plugins...))
 	if err != nil {
 		t.Fatal(err)
 	}

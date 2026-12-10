@@ -563,7 +563,7 @@ func TestDisableSignUp(t *testing.T) {
 
 func TestBannedUserRejected(t *testing.T) {
 	e := newEnv(t, mlconfig.MagicLinkConfig{}, nil, func(o *goauth.GoAuthOptions) {
-		p, err := admin.NewWithGorm(o.Conn)
+		p, err := admin.NewWithGorm(compattest.DB(*o))
 		if err != nil {
 			t.Fatal(err)
 		}

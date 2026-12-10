@@ -20,6 +20,12 @@ type IJwksRepo interface {
 	CreateJWK(ctx context.Context, jwk *jwtmodels.JWK) error
 }
 
+// Provider is implemented by storage backends (storage.Store) that can store the jwks table. The jwt
+// plugin takes its repository from GoAuthOptions.Store through it unless WithRepo or WithDB is used.
+type Provider interface {
+	JwksRepo() IJwksRepo
+}
+
 type gormJwksRepo struct {
 	db       *gorm.DB
 	migrator migration.IMigrator

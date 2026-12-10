@@ -247,7 +247,7 @@ func TestOriginChecks(t *testing.T) {
 
 func TestAdminPluginBlocksBannedSignIn(t *testing.T) {
 	s := NewServer(t, WithConfig(compatMode), func(o *goauth.GoAuthOptions) {
-		p, err := admin.NewWithGorm(o.Conn)
+		p, err := admin.NewWithGorm(DB(*o))
 		if err != nil {
 			t.Fatal(err)
 		}

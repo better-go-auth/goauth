@@ -4,22 +4,18 @@ import (
 	"github.com/better-go-auth/goauth/src/common/interfaces"
 	"github.com/better-go-auth/goauth/src/common/middleware"
 	sec_storage "github.com/better-go-auth/goauth/src/providers/sec-storage"
-	"gorm.io/gorm"
 )
 
 type IProviderS struct {
 	// Infrastructure
-	GormConn *gorm.DB
-
 	SecondaryStorage sec_storage.SecondaryStorage // used for blacklisting session
 
 	MiddleWare middleware.IAuthMiddleware
 	TxManager  interfaces.ITransactionManager
 }
 
-func NewProvider(conn *gorm.DB, secStore sec_storage.SecondaryStorage, mdlware middleware.IAuthMiddleware, txMgr interfaces.ITransactionManager) *IProviderS {
+func NewProvider(secStore sec_storage.SecondaryStorage, mdlware middleware.IAuthMiddleware, txMgr interfaces.ITransactionManager) *IProviderS {
 	return &IProviderS{
-		GormConn:         conn,
 		SecondaryStorage: secStore,
 		MiddleWare:       mdlware,
 		TxManager:        txMgr,

@@ -6,6 +6,7 @@ package test
 import (
 	"context"
 	"fmt"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"net/http"
 	"strings"
 	"testing"
@@ -44,7 +45,7 @@ func TestStoreToken_CustomHasherWithoutHashFailsAtInit(t *testing.T) {
 			mux := http.NewServeMux()
 			api := humago.New(mux, huma.DefaultConfig("ott init", "test"))
 			_, err = goauth.SetupGoAuth(context.Background(), api, goauth.GoAuthOptions{
-				Conn:       db,
+				Store:      gormstore.New(db),
 				Plugins:    []plugin.Plugin{onetimetoken.New(ottconfig.OneTimeTokenConfig{StoreToken: tc.store})},
 				AuthConfig: config.AuthConfig{BaseURL: "http://localhost:3000", Secret: "a-secret-that-is-long-enough-123456"},
 			})

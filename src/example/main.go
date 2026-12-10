@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"log"
 	"net/http"
 	"os"
@@ -122,7 +123,7 @@ func main() {
 	})
 
 	auth, err := bettergoauth.SetupGoAuth(context.Background(), api, bettergoauth.GoAuthOptions{
-		Conn: db,
+		Store: gormstore.New(db),
 		AuthConfig: loc_conf.AuthConfig{
 			BaseURL: "http://localhost:8080",
 			Secret:  accessSecret,

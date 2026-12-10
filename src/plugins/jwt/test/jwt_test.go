@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -146,7 +147,7 @@ func setupFullServer(t *testing.T, jwtCfg jwtconfig.JWTConfig) (*httptest.Server
 	bearerPlug := bearer.New(bearerconfig.DefaultConfig())
 
 	_, err = goauth.SetupGoAuth(context.Background(), api, goauth.GoAuthOptions{
-		Conn:             db,
+		Store:            gormstore.New(db),
 		SecondaryStorage: secStore,
 		Plugins:          []plugins.Plugin{bearerPlug, jwtPlug},
 		AuthConfig: config.AuthConfig{

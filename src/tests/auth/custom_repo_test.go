@@ -44,7 +44,7 @@ func TestSetupGoAuth_CustomRepositoriesWithoutGorm(t *testing.T) {
 	txMgr := &noOpTxManager{}
 
 	opts := bettergoauth.GoAuthOptions{
-		Conn:         nil, // zero GORM dependency!
+		Store:        nil, // zero GORM dependency!
 		Repositories: mockRepos,
 		Migrator:     migrator,
 		TxManager:    txMgr,
@@ -72,7 +72,7 @@ func TestCustomRepositories_AuthAndProfileFlow(t *testing.T) {
 	mockEmail := helpers.NewMockEmailSender()
 
 	opts := bettergoauth.GoAuthOptions{
-		Conn:         nil, // zero GORM!
+		Store:        nil, // zero GORM!
 		Repositories: mockRepos,
 		Migrator:     migrator,
 		TxManager:    txMgr,

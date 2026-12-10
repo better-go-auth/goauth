@@ -51,7 +51,7 @@ func WithAuthenticatorSelection(sel pkconfig.AuthenticatorSelection) Option {
 	return func(p *Plugin) { p.config.AuthenticatorSelection = &sel }
 }
 
-// WithRepository replaces the GORM passkey repository.
+// WithRepository replaces the passkey repository GoAuthOptions.Store provides.
 func WithRepository(repo repository.IPasskeyRepo) Option { return func(p *Plugin) { p.repo = repo } }
 
 // New creates the passkey plugin.
@@ -81,10 +81,12 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 	}
 	// Step 2: storage
 	if p.repo == nil {
-		if ictx.DB == nil {
-			return fmt.Errorf("passkey plugin: a *gorm.DB is required")
+		// the storage backend provides the repository when it supports the passkey table
+		provider, ok := ictx.Store.(repository.Provider)
+		if !ok {
+			return fmt.Errorf("passkey plugin: a storage backend that provides the passkey table (GoAuthOptions.Store) or WithRepository is required")
 		}
-		p.repo = repository.NewGormPasskeyRepo(ictx.DB)
+		p.repo = provider.PasskeyRepo()
 	}
 	// Step 3: service and routes
 	p.service = services.NewPasskeyService(p.config, kit, p.repo)

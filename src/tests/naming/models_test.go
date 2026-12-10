@@ -2,6 +2,7 @@ package naming_test
 
 import (
 	"context"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"reflect"
 	"strings"
 	"testing"
@@ -125,7 +126,7 @@ func newFreshPlugins(t *testing.T) []plugin.Plugin {
 	return newPlugins(t, openDB(t, "sqlite", nil))
 }
 
-// TestAutoMigrateOfModelsMatchesSetup: gorm's AutoMigrate of goauth.Models with goauth.Namer creates the same
+// TestAutoMigrateOfModelsMatchesSetup: gorm's AutoMigrate of goauth.Models with gormstore.Namer creates the same
 // schema as SetupGoAuth's Auto mode - the guarantee that makes Models usable by Atlas and by the host.
 func TestAutoMigrateOfModelsMatchesSetup(t *testing.T) {
 	forEachPreset(t, func(t *testing.T, d dialect, p preset) {
@@ -138,7 +139,7 @@ func TestAutoMigrateOfModelsMatchesSetup(t *testing.T) {
 		// Step 2: the host path: Namer on a fresh database, then AutoMigrate(Models)
 		dbB := openDB(t, d, p.host)
 		optsB := options(t, dbB, p.mutate)
-		ns, err := bettergoauth.Namer(p.host, optsB)
+		ns, err := gormstore.Namer(p.host, optsB.AuthConfig, bettergoauth.Models(optsB.Plugins...))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -159,7 +160,7 @@ func TestPlainNamerFallback(t *testing.T) {
 	forEachDialect(t, func(t *testing.T, d dialect) {
 		db := openDB(t, d, nil)
 		opts := options(t, db, func(g *loc_conf.GoAuthConfig) { g.TablePrefix = "plain_" })
-		if _, err := bettergoauth.Namer(nil, opts); err != nil {
+		if _, err := gormstore.Namer(nil, opts.AuthConfig, bettergoauth.Models(opts.Plugins...)); err != nil {
 			t.Fatal(err)
 		}
 		plain, err := gorm.Open(db.Dialector, &gorm.Config{Logger: logger.Discard})

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -73,7 +74,7 @@ func TestExample_LegacyAuthEndpoint(t *testing.T) {
 	})
 
 	_, err = bettergoauth.SetupGoAuth(context.Background(), api, bettergoauth.GoAuthOptions{
-		Conn: db,
+		Store: gormstore.New(db),
 		AuthConfig: loc_conf.AuthConfig{
 			BaseURL: "http://localhost:8080",
 			Secret:  "test-secret-must-be-32-chars-long!",

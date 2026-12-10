@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -74,7 +75,7 @@ func newHTTPEnv(t *testing.T, autoRegister bool) *httpEnv {
 	mux := http.NewServeMux()
 	api := humago.New(mux, huma.DefaultConfig("access-token sign-out test", "1.0.0"))
 	a, err := goauth.SetupGoAuth(context.Background(), api, goauth.GoAuthOptions{
-		Conn:             db,
+		Store:            gormstore.New(db),
 		SecondaryStorage: store,
 		Plugins:          []plugin.Plugin{at},
 		AuthConfig: config.AuthConfig{

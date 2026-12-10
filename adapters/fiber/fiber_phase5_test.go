@@ -5,6 +5,7 @@ package fiberadapter_test
 import (
 	"context"
 	"fmt"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,7 +32,7 @@ func setupProbe(t *testing.T, mount func(app *fiber.App) (api huma.API)) *fiber.
 	app := fiber.New()
 	_, err = goauth.SetupGoAuth(context.Background(), mount(app), goauth.GoAuthOptions{
 		AuthConfig: config.AuthConfig{BaseURL: "http://localhost:8080", Secret: "adapter-test-secret-32-bytes-long!!", BasePath: "/api/auth"},
-		Conn:       db,
+		Store:      gormstore.New(db),
 		Plugins:    []plugin.Plugin{probe.Plugin{}},
 	})
 	require.NoError(t, err)

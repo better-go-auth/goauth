@@ -13,7 +13,6 @@ import (
 	authint "github.com/better-go-auth/goauth/src/app/services/interfaces"
 
 	constant "github.com/better-go-auth/goauth/src/common/consts"
-	"github.com/better-go-auth/goauth/src/common/gormutil"
 	"github.com/better-go-auth/goauth/src/common/interfaces"
 	"github.com/better-go-auth/goauth/src/common/middleware"
 	"github.com/better-go-auth/goauth/src/config"
@@ -153,10 +152,10 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 	}
 	p.repos = repos
 
-	// Resolve transaction manager
+	// Resolve transaction manager (goauth passes the Store's, or GoAuthOptions.TxManager)
 	txMgr := ictx.TxManager
-	if txMgr == nil && ictx.DB != nil {
-		txMgr = gormutil.NewGormTxManager(ictx.DB)
+	if txMgr == nil && ictx.Store != nil {
+		txMgr = ictx.Store.TxManager()
 	}
 	p.txMgr = txMgr
 

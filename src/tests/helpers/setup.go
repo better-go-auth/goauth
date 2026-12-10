@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -157,7 +158,7 @@ func SetupTestEnvWithDB(t *testing.T, dbType DatabaseType) *TestEnv {
 	})
 
 	auth, err := bettergoauth.SetupGoAuth(context.Background(), api, bettergoauth.GoAuthOptions{
-		Conn:             gormDB,
+		Store:            gormstore.New(gormDB),
 		SecondaryStorage: secStorage,
 		AuthConfig: loc_conf.AuthConfig{
 			BaseURL: "http://127.0.0.1:3000",

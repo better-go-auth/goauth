@@ -38,7 +38,6 @@ import (
 	"github.com/better-go-auth/goauth/src/providers/ratelimit"
 	sec_storage "github.com/better-go-auth/goauth/src/providers/sec-storage"
 	"github.com/danielgtaylor/huma/v2"
-	"gorm.io/gorm"
 )
 
 // Kit is the shared runtime of a plugin's HTTP endpoints. All fields are set by New.
@@ -54,7 +53,6 @@ type Kit struct {
 	Tx        interfaces.ITransactionManager
 	Passwords *authcrypto.Passwords
 	Store     sec_storage.SecondaryStorage
-	DB        *gorm.DB
 	Limiter   *ratelimit.Limiter
 	// Mail runs message sends (email, SMS) in the background (GoAuth.SendEmailAsync, default on); see Deliver
 	Mail *bgtask.Runner
@@ -100,7 +98,6 @@ func New(ictx *plugins.InitContext) (*Kit, error) {
 		Tx:         ictx.TxManager,
 		Passwords:  authcrypto.NewPasswords(ictx.Config),
 		Store:      ictx.SecondaryStorage,
-		DB:         ictx.DB,
 		Limiter:    ratelimit.New(ictx.SecondaryStorage).WithFailOpen(ictx.Config.RateLimit.FailOpen),
 		Mail:       bgtask.New(0, ictx.Config.GoAuth.SendEmailTimeout),
 		generateID: ictx.GenerateID,

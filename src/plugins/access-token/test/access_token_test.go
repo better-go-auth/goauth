@@ -104,7 +104,6 @@ func TestAccessTokenPlugin_FullFlow(t *testing.T) {
 		Hooks:            hooks,
 		IAuthSvc:         authService,
 		Config:           authCfg,
-		DB:               db,
 		SecondaryStorage: store,
 	}
 
@@ -254,7 +253,6 @@ func TestRefreshToken_RejectsAccessTokenJWT(t *testing.T) {
 		Hooks:            hooks,
 		IAuthSvc:         authService,
 		Config:           authCfg,
-		DB:               db,
 		SecondaryStorage: store,
 	}
 
@@ -368,7 +366,6 @@ func TestSecretSeparation_CookiesUseCoreSecret(t *testing.T) {
 		Hooks:            hooks,
 		IAuthSvc:         authService,
 		Config:           authCfg,
-		DB:               db,
 		SecondaryStorage: store,
 	}
 

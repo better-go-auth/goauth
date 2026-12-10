@@ -2,6 +2,7 @@ package org_test
 
 import (
 	"context"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"net/http"
 	"testing"
 
@@ -57,7 +58,7 @@ func testDeleteOrganizationClearsActiveOrganization(t *testing.T, db *gorm.DB, m
 	require.NoError(t, err)
 
 	opts := goauth.GoAuthOptions{
-		Conn: db,
+		Store: gormstore.New(db),
 		AuthConfig: loc_conf.AuthConfig{
 			BaseURL: "http://localhost:3000",
 			Secret:  "secret-key-32-chars-long-for-test!",

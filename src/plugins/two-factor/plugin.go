@@ -40,7 +40,7 @@ var (
 // Option configures the plugin.
 type Option func(*Plugin)
 
-// WithRepo sets a custom twoFactor repository (default: GORM on the auth database).
+// WithRepo sets a custom twoFactor repository (default: the one GoAuthOptions.Store provides).
 func WithRepo(repo repository.ITwoFactorRepo) Option {
 	return func(p *Plugin) { p.repo = repo }
 }
@@ -80,10 +80,12 @@ func (p *Plugin) Init(ictx *plugins.InitContext) error {
 	p.kit = kit
 	// Step 2: twoFactor table repository
 	if p.repo == nil {
-		if ictx.DB == nil {
-			return errors.New("two-factor plugin: a *gorm.DB or WithRepo is required")
+		// the storage backend provides the repository when it supports the twoFactor table
+		provider, ok := ictx.Store.(repository.Provider)
+		if !ok {
+			return errors.New("two-factor plugin: a storage backend that provides the twoFactor table (GoAuthOptions.Store) or WithRepo is required")
 		}
-		p.repo = repository.NewGormRepo(ictx.DB)
+		p.repo = provider.TwoFactorRepo()
 	}
 	// Step 3: service, lifecycle hooks and the sign-in challenge
 	p.service = services.New(p.config, kit, p.repo)

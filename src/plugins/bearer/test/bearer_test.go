@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"fmt"
+	"github.com/better-go-auth/goauth/src/storage/gormstore"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -103,7 +104,7 @@ func setupTestServer(t *testing.T, bearerCfg bearerconfig.BearerConfig) (*httpte
 	bPlugin := bearer.New(bearerCfg)
 
 	auth, err := goauth.SetupGoAuth(context.Background(), api, goauth.GoAuthOptions{
-		Conn:             db,
+		Store:            gormstore.New(db),
 		SecondaryStorage: secStore,
 		Plugins:          []plugins.Plugin{bPlugin},
 		AuthConfig: config.AuthConfig{

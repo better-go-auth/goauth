@@ -12,14 +12,18 @@ const (
 	ModelSession          = "session"
 	ModelAccount          = "account"
 	ModelVerification     = "verification"
+	//org plugins
 	ModelOrganization     = "organization"
 	ModelMember           = "member"
 	ModelInvitation       = "invitation"
 	ModelTeam             = "team"
 	ModelTeamMember       = "teamMember"
 	ModelOrganizationRole = "organizationRole"
+	//jwk plugins
 	ModelJWKS             = "jwks"
+	//twofactor plugins
 	ModelTwoFactor        = "twoFactor"
+	//passkey
 	ModelPasskey          = "passkey"
 )
 
